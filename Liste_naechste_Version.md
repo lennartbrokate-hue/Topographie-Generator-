@@ -6,7 +6,12 @@ Wünsche und offene Punkte. Neue Wünsche aus dem Chat hier und im Wissensspeich
 
 1. **Mit echten Daten prüfen:** Harz, Alpen-Ausschnitt, Deutschland, Europa online erzeugen; Höhen, Seen (eben?), Flüsse, Küsten ansehen. Danach Projektdatei in Bambu Studio öffnen und einen Probedruck machen (zweifarbig, z. B. Harz 60 km).
 2. **Amtliche Geländemodelle** für kleine Ausschnitte (unter etwa 10 km): DGM5 Deutschland, Schweiz, Niederlande usw. aus dem Generator 3D-Shop (`laserdata.js`) übernehmen.
-3. **Höhenlinien** eingeprägt oder als Stufen (Terrassen) mit Farben nach Höhe (grün – braun – weiß) – Idee I-010; kostet je Stufe Farbwechsel.
+3. **Gelände in verschiedene Farben einteilen** (gewünscht am 14.12.2026, Lennart; vorher klären, wie genau). Möglichkeiten:
+   - *nach Höhe* (z. B. grün – braun – weiß): Farbgrenzen sind waagerechte Schnitte, jede Schicht hat nur eine Geländefarbe – kostet nur wenige Farbwechsel (einen je Grenze), die Grenzen wirken wie Höhenlinien;
+   - *nach Landbedeckung* (Wald, Fels, Schnee, Acker aus ESA WorldCover, CC BY 4.0) oder *nach Hangneigung* (steile Hänge als Fels): Farben auf allen Höhen – ein Wechsel je Schicht wie bei Flüssen;
+   - *nach Ländern oder Regionen* (Grenzen aus Natural Earth, für Länder- und Europakarten): ebenfalls Wechsel je Schicht.
+   Offen: welche Variante, wie viele Farben (P1S höchstens 4, Wasser zählt mit), Grenzen fest, automatisch oder selbst einstellbar.
+   Außerdem: **Höhenlinien** eingeprägt oder Stufen (Terrassen) statt glattem Relief (Idee I-010).
 4. **Aufhängen und Aufstellen:** Schlüssellöcher hinten und Standfüße bzw. Ständer wie bei der Stadtkarte (Rahmen oder Sockel dafür dicker).
 5. **GPX-Strecken darstellen** (gewünscht am 14.12.2026, Lennart; Idee I-011): eigene GPX-Datei laden (Wanderung, Radtour, Lauf …), Strecke als Linie auf dem Relief in eigener Farbe, Ausschnitt auf Wunsch automatisch um die Strecke legen. Dazu als Option **Statistiken der Strecke auf der Rückseite eingravieren**: z. B. Strecke (km), Dauer, Durchschnitts- und Höchstgeschwindigkeit, Höhenmeter bergauf und bergab, höchster Punkt, Datum. Offen: Linienbreite (mindestens etwa 0,8–1 mm), Farbwechsel (Strecke am Hang braucht wie Flüsse einen Wechsel je Schicht – alternativ eingetieft oder erhaben in Landfarbe), Start und Ziel markieren, Zeitangaben fehlen in manchen GPX-Dateien (dann nur Strecke und Höhenmeter), Datenschutz (GPX enthält Wohnort und Zeitstempel – nur im Browser verarbeiten, nicht speichern).
 6. **Markierung** (Herz, Stern, Pin).
