@@ -1,0 +1,164 @@
+// proj.js – Projektion und Maße ohne WASM (für Kartenanzeige, Datenabruf und Rechenprozess).
+//
+// Projektion: flächentreue Azimutalprojektion nach Lambert (Kugel), Mitte = Kartenmitte.
+// Sie bleibt von 2 km bis zu ganzen Kontinenten unverzerrt genug: Bei einer 4.000-km-Karte
+// von Europa weichen Maßstab und Winkel am Rand nur wenige Prozent ab (Web-Mercator: über 50 %).
+// Modellkoordinaten in mm, (0, 0) = Kartenmitte, y zeigt nach Norden.
+
+export const VERSION = '1.0';
+export const R_EARTH = 6371008.8;
+const D2R = Math.PI / 180;
+const SQ3 = Math.sqrt(3);
+
+export function makeProjection(lat0, lon0, scale) {
+  const p1 = lat0 * D2R, s1 = Math.sin(p1), c1 = Math.cos(p1);
+  return {
+    lat0, lon0, scale,
+    /** Grad -> Meter (Bodenmaß) */
+    toM(lat, lon) {
+      const p = lat * D2R, dl = (lon - lon0) * D2R;
+      const sp = Math.sin(p), cp = Math.cos(p), cl = Math.cos(dl);
+      const k = Math.sqrt(2 / Math.max(1e-12, 1 + s1 * sp + c1 * cp * cl));
+      return [R_EARTH * k * cp * Math.sin(dl), R_EARTH * k * (c1 * sp - s1 * cp * cl)];
+    },
+    toMM(lat, lon) {
+      const [x, y] = this.toM(lat, lon);
+      return [x * scale, y * scale];
+    },
+    /** Meter -> Grad */
+    fromM(x, y) {
+      const rho = Math.hypot(x, y);
+      if (rho < 1e-9) return [lat0, lon0];
+      const c = 2 * Math.asin(Math.min(1, rho / (2 * R_EARTH)));
+      const sc = Math.sin(c), cc = Math.cos(c);
+      const lat = Math.asin(Math.max(-1, Math.min(1, cc * s1 + (y * sc * c1) / rho))) / D2R;
+      let lon = lon0 + Math.atan2(x * sc, rho * c1 * cc - y * s1 * sc) / D2R;
+      if (lon > 180) lon -= 360;
+      if (lon < -180) lon += 360;
+      return [lat, lon];
+    },
+    toLatLon(u, v) {
+      return this.fromM(u / scale, v / scale);
+    },
+  };
+}
+
+/** Maße: Innenbreite (Gelände) nach Abzug des Rahmens. Sechseck mit waagerechten Kanten oben und unten. */
+export function shapeDims(shape, w, h, frame = 0) {
+  if (shape === 'square' || shape === 'circle') h = w;
+  if (shape === 'hex') {
+    const innerW = w - (frame * 4) / SQ3;
+    return { outerW: w, outerH: (w * SQ3) / 2, innerW, innerH: (innerW * SQ3) / 2 };
+  }
+  return { outerW: w, outerH: h, innerW: w - 2 * frame, innerH: h - 2 * frame };
+}
+
+/** Umrisspunkte gegen den Uhrzeigersinn, zentriert um (0, 0). */
+export function shapePoints(shape, w, h, n = 96) {
+  if (shape === 'circle') {
+    const r = w / 2;
+    return Array.from({ length: n }, (_, i) => [r * Math.cos((2 * Math.PI * i) / n), r * Math.sin((2 * Math.PI * i) / n)]);
+  }
+  if (shape === 'hex') {
+    const R = w / 2;
+    return Array.from({ length: 6 }, (_, i) => [R * Math.cos((Math.PI / 3) * i), R * Math.sin((Math.PI / 3) * i)]);
+  }
+  if (shape === 'square') h = w;
+  return [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]];
+}
+
+/** Punkte eines Umrisses verdichten (für die Umrechnung in Grad, damit Kanten gebogen erscheinen). */
+export function densify(pts, n = 24) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    for (let k = 0; k < n; k++) out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+  }
+  return out;
+}
+
+export const DEFAULTS = {
+  name: 'Harz',
+  center: { lat: 51.78, lon: 10.62 },
+  groundWidth: 60000, // m, Breite des Geländes (Innenmaß) in der Natur
+  shape: 'square',
+  width: 200,
+  height: 150,
+  relief: { mode: 'height', height: 14, factor: 10, base: 2.0, smooth: 1 },
+  water: { sea: true, lakes: true, rivers: 'color', riverWidth: 1.0, streams: false },
+  frame: { enabled: true, width: 12, height: 4.0 },
+  text: { top: 'HARZ', bottom: '', font: 'fira-xb', cap: 0 },
+  back: { enabled: true, custom: '' },
+  filaments: [
+    { color: '#FFFFFF', label: 'Weiß', kind: 'PLA' },
+    { color: '#0086D6', label: 'Cyan', kind: 'PLA' },
+    { color: '#545454', label: 'Dunkelgrau', kind: 'PLA' },
+  ],
+  slots: { land: 1, water: 2, frame: 1, text: 2 },
+};
+
+function deepMerge(base, over) {
+  const out = Array.isArray(base) ? base.slice() : { ...base };
+  if (!over) return out;
+  for (const k of Object.keys(over)) {
+    const v = over[k];
+    if (v && typeof v === 'object' && !Array.isArray(v) && base && typeof base[k] === 'object' && !Array.isArray(base[k])) out[k] = deepMerge(base[k], v);
+    else if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+export function withDefaults(p) {
+  return deepMerge(DEFAULTS, p || {});
+}
+
+/** Rasterweite des Geländes im Modell (mm): etwa 520 Punkte über die Breite, 0,3–0,6 mm. */
+export function cellSize(innerW) {
+  return Math.min(0.6, Math.max(0.3, innerW / 520));
+}
+
+/** Gewässerquelle nach Kartenbreite: OpenStreetMap bis 60 km, darüber Natural Earth. */
+export const OSM_MAX_M = 60000;
+export function waterSource(groundWidth) {
+  if (groundWidth <= OSM_MAX_M) return 'osm';
+  return groundWidth <= 900000 ? 'ne10' : 'ne50';
+}
+
+/** Planung: Maße, Maßstab, Projektion, Umrisse in Grad und Abrufbereich (Grad). */
+export function planGeometry(pIn) {
+  const p = withDefaults(pIn);
+  const fw = p.frame.enabled ? p.frame.width : 0;
+  const d = shapeDims(p.shape, p.width, p.height, fw);
+  const scale = d.innerW / p.groundWidth; // mm je m
+  const proj = makeProjection(p.center.lat, p.center.lon, scale);
+  const toLL = (pts) => pts.map(([x, y]) => proj.toLatLon(x, y));
+  const innerPts = shapePoints(p.shape, d.innerW, d.innerH);
+  const outerPts = shapePoints(p.shape, d.outerW, d.outerH);
+  const m = Math.max(4, 0.04 * d.innerW);
+  const box = densify([[-d.innerW / 2 - m, -d.innerH / 2 - m], [d.innerW / 2 + m, -d.innerH / 2 - m], [d.innerW / 2 + m, d.innerH / 2 + m], [-d.innerW / 2 - m, d.innerH / 2 + m]], 32);
+  const ll = toLL(box);
+  const lats = ll.map((c) => c[0]), lons = ll.map((c) => c[1]);
+  const bbox = [Math.max(-85, Math.min(...lats)), Math.min(...lons), Math.min(85, Math.max(...lats)), Math.max(...lons)];
+  return {
+    params: p, dims: d, scale, ratio: Math.round(1000 / scale), proj, cell: cellSize(d.innerW),
+    groundW: p.groundWidth, groundH: d.innerH / scale, source: waterSource(p.groundWidth),
+    inner: toLL(p.shape === 'circle' ? innerPts : densify(innerPts, 16)),
+    outer: toLL(p.shape === 'circle' ? outerPts : densify(outerPts, 16)),
+    bbox,
+  };
+}
+
+export function fmtCoord(lat, lon) {
+  const f = (v, pos, neg) => {
+    const a = Math.abs(v);
+    let dd = Math.floor(a), mm = Math.floor((a - dd) * 60), ss = Math.round(((a - dd) * 60 - mm) * 60);
+    if (ss === 60) { ss = 0; mm += 1; }
+    if (mm === 60) { mm = 0; dd += 1; }
+    return `${dd}°${String(mm).padStart(2, '0')}'${String(ss).padStart(2, '0')}"${v >= 0 ? pos : neg}`;
+  };
+  return `${f(lat, 'N', 'S')} ${f(lon, 'O', 'W')}`;
+}
+
+export function fmtInt(n) {
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}

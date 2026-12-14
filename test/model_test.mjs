@@ -1,0 +1,70 @@
+// Modelltest ohne Netz: künstliches Gelände (Berge, Meer im Norden), ein See, ein Fluss.
+// node --import ./test/register.mjs test/model_test.mjs [form] [km] [flüsse]
+import fs from 'node:fs';
+import { ManifoldModule } from '../js/vendor.js';
+import { initGeo } from '../js/lib/geo.js';
+import { registerFont } from '../js/lib/text.js';
+import { buildModel } from '../js/model.js';
+import { planGeometry } from '../js/proj.js';
+import { makeProjectFile, makeReport } from '../js/export.js';
+
+const NM = process.env.NODE_MODULES || '/home/claude/topo-dev/node_modules';
+const shape = process.argv[2] || 'square';
+const km = +(process.argv[3] || 60);
+const rivers = process.argv[4] || 'color';
+
+await initGeo(ManifoldModule, null);
+for (const [id, f] of [['fira-xb', 'fira-sans-latin-800-normal.woff'], ['fira-b', 'fira-sans-latin-700-normal.woff']]) {
+  const b = fs.readFileSync(`${NM}/@fontsource/fira-sans/files/${f}`);
+  registerFont(id, id, b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+}
+
+const center = { lat: 51.78, lon: 10.62 };
+const params = { name: 'Testgebirge', center, groundWidth: km * 1000, shape, width: 200, height: 150, text: { top: 'TESTGEBIRGE', bottom: 'Brocken 1141 m' }, water: { rivers } };
+const plan = planGeometry(params);
+const [s, w, n, e] = plan.bbox;
+
+// Mercator-Raster
+const z = Math.max(4, Math.min(12, Math.round(Math.log2((40075016 * Math.cos(center.lat * Math.PI / 180)) / 256 / (km * 1000 / 520)))));
+const N = 256 * 2 ** z;
+const lx = (lon) => ((lon + 180) / 360) * N;
+const ly = (lat) => { const t = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + t) / (1 - t)) / (4 * Math.PI)) * N; };
+const px0 = Math.floor(lx(w)) - 2, px1 = Math.ceil(lx(e)) + 2, py0 = Math.floor(ly(n)) - 2, py1 = Math.ceil(ly(s)) + 2;
+const W = px1 - px0, H = py1 - py0;
+const data = new Float32Array(W * H);
+const latOf = (py) => Math.atan(Math.sinh(Math.PI * (1 - 2 * py / N))) * 180 / Math.PI;
+const lonOf = (px) => px / N * 360 - 180;
+const dlat = (s2) => (n - s) * s2, dlon = (s2) => (e - w) * s2;
+for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+  const lat = latOf(py0 + j + 0.5), lon = lonOf(px0 + i + 0.5);
+  const u = (lon - center.lon) / (e - w), v = (lat - center.lat) / (n - s);
+  let h = 200 + 900 * Math.exp(-((u + 0.1) ** 2 + (v + 0.05) ** 2) / 0.02) + 400 * Math.exp(-((u - 0.25) ** 2 + (v + 0.2) ** 2) / 0.01);
+  h += 30 * Math.sin(u * 40) * Math.cos(v * 33);
+  if (v > 0.3) h = -20; // Meer im Norden
+  data[j * W + i] = h;
+}
+const dem = { z, px0, py0, w: W, h: H, data };
+
+// Gewässer
+const coastLat = center.lat + dlat(0.3);
+const coast = [{ nodes: null, pts: [[e + 1, coastLat], [center.lon, coastLat + dlat(0.02)], [w - 1, coastLat]] }];
+const lake = [];
+for (let k = 0; k < 40; k++) { const a = 2 * Math.PI * k / 40; lake.push([center.lon + dlon(0.2) + dlon(0.05) * Math.cos(a), center.lat + dlat(0.1) + dlat(0.03) * Math.sin(a)]); }
+const river = [];
+for (let k = 0; k <= 60; k++) { const t = k / 60; river.push([center.lon + dlon(-0.45 + 0.9 * t), center.lat + dlat(-0.35 + 0.6 * t) + dlat(0.04) * Math.sin(t * 12)]); }
+const water = { source: 'osm', sea: { coast }, lakes: [{ rings: [lake], river: false, name: 'Testsee' }], rivers: [{ pts: river, w: 1 }] };
+
+const t0 = Date.now();
+const res = buildModel(params, dem, water, (step, f) => process.stdout.write(`  ${Math.round(f * 100)} % ${step} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`));
+console.log('Bau', ((Date.now() - t0) / 1000).toFixed(1), 's');
+console.log('Teile', res.parts.map((q) => `${q.name}: ${q.arrays.indices.length / 3} Dreiecke, F${q.slot}`).join(' | '));
+console.log('Meta', JSON.stringify({ ...res.meta, exaggeration: Math.round(res.meta.exaggeration) }));
+console.log('Wechsel', res.swaps.swaps, 'Turm', res.tower && [res.tower.width, res.tower.depth], 'Pos', res.place, res.towerPos);
+console.log('Hinweise', res.warnings);
+const rep = makeReport(res);
+console.log('Bericht', JSON.stringify({ g: rep.material_g, h: (rep.time_s / 3600).toFixed(2), issues: rep.issues, parts: rep.parts }));
+const t1 = Date.now();
+const f = makeProjectFile(res, null);
+console.log('3MF', (f.bytes.length / 1e6).toFixed(1), 'MB in', ((Date.now() - t1) / 1000).toFixed(1), 's');
+fs.mkdirSync('/tmp/topo', { recursive: true });
+fs.writeFileSync(`/tmp/topo/test_${shape}_${km}.3mf`, f.bytes);

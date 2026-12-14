@@ -1,0 +1,156 @@
+# Browser-Test ohne Internet: Playwright mit Chrome, alle externen Dienste nachgebildet
+# (CDN aus node_modules, Höhenkacheln künstlich, Overpass und Natural Earth aus Testdaten).
+# Aufruf: python3 test/browser_test.py [szenario]   (szenario: gebirge | europa | kreis)
+import io, json, math, os, re, sys, threading, time, http.server, socketserver, functools
+import numpy as np
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NM = os.environ.get('NODE_MODULES', '/home/claude/topo-dev/node_modules')
+NE = os.environ.get('NE_DIR', '/home/claude/ext/ne')
+OUT = '/tmp/topo'
+os.makedirs(OUT, exist_ok=True)
+SZ = sys.argv[1] if len(sys.argv) > 1 else 'gebirge'
+
+def elev(lat, lon):
+    # künstliches Gelände: Harz-ähnlicher Buckel, Alpen-Bogen, Meer nördlich 54,2° (für Gebirgsszenario)
+    h = 120 + 900 * np.exp(-(((lon - 10.6) / 0.35) ** 2 + ((lat - 51.78) / 0.2) ** 2))
+    h += 2800 * np.exp(-(((lon - 10.0) / 3.5) ** 2 + ((lat - 46.6) / 0.9) ** 2))
+    h += 25 * np.sin(lon * 40) * np.cos(lat * 37)
+    return h
+
+def tile_png(z, x, y):
+    n = 2 ** z
+    px = (x * 256 + np.arange(256) + 0.5) / (256 * n)
+    py = (y * 256 + np.arange(256) + 0.5) / (256 * n)
+    lon = px * 360 - 180
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * py))))
+    LON, LAT = np.meshgrid(lon, lat)
+    h = elev(LAT, LON) + 32768
+    r = np.floor(h / 256); g = np.floor(h - r * 256); b = np.floor((h - np.floor(h)) * 256)
+    img = np.stack([r, g, b], -1).astype(np.uint8)
+    bio = io.BytesIO(); Image.fromarray(img, 'RGB').save(bio, 'PNG'); return bio.getvalue()
+
+def overpass_json():
+    # Testgewässer um den Harz: See (Weg), See (Relation mit Insel), Fluss, keine Küste
+    def ring(clat, clon, rl, rn, k=36):
+        return [{'lat': clat + rl * math.sin(2 * math.pi * i / k), 'lon': clon + rn * math.cos(2 * math.pi * i / k)} for i in range(k)] + [None]
+    r1 = ring(51.80, 10.45, 0.02, 0.04); r1[-1] = r1[0]
+    outer = ring(51.70, 10.80, 0.03, 0.06); outer[-1] = outer[0]
+    inner = ring(51.70, 10.80, 0.008, 0.015); inner[-1] = inner[0]
+    half = len(outer) // 2
+    river = [{'lat': 51.55 + 0.004 * i, 'lon': 10.2 + 0.008 * i + 0.01 * math.sin(i / 5)} for i in range(120)]
+    return {'version': 0.6, 'elements': [
+        {'type': 'way', 'id': 1, 'tags': {'natural': 'water', 'water': 'reservoir', 'name': 'Testsee'}, 'nodes': list(range(100, 100 + len(r1))), 'geometry': r1},
+        {'type': 'relation', 'id': 2, 'tags': {'natural': 'water', 'type': 'multipolygon', 'name': 'Inselsee'}, 'members': [
+            {'type': 'way', 'ref': 3, 'role': 'outer', 'geometry': outer[:half + 1]},
+            {'type': 'way', 'ref': 4, 'role': 'outer', 'geometry': outer[half:]},
+            {'type': 'way', 'ref': 5, 'role': 'inner', 'geometry': inner}]},
+        {'type': 'way', 'id': 6, 'tags': {'waterway': 'river', 'name': 'Testfluss'}, 'nodes': list(range(500, 620)), 'geometry': river},
+    ]}
+
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+def serve():
+    handler = functools.partial(H, directory=ROOT)
+    socketserver.TCPServer.allow_reuse_address = True
+    httpd = socketserver.ThreadingTCPServer(('127.0.0.1', 8765), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+BLANK = None
+def blank_png():
+    global BLANK
+    if BLANK is None:
+        bio = io.BytesIO(); Image.new('RGB', (256, 256), (230, 236, 230)).save(bio, 'PNG'); BLANK = bio.getvalue()
+    return BLANK
+
+stats = {'tiles': 0, 'overpass': 0, 'ne': 0, 'cdn': 0, 'missing': []}
+
+def route(r):
+    url = r.request.url
+    m = re.match(r'https://cdn\.jsdelivr\.net/npm/(@[^/]+/[^@/]+|[^@/]+)@[^/]+/(.*)$', url)
+    if m:
+        p = os.path.join(NM, m.group(1), m.group(2))
+        if os.path.isfile(p):
+            stats['cdn'] += 1
+            ct = 'text/javascript' if p.endswith('.js') else 'application/wasm' if p.endswith('.wasm') else 'text/css' if p.endswith('.css') else 'font/woff' if p.endswith('.woff') else 'application/octet-stream'
+            return r.fulfill(status=200, body=open(p, 'rb').read(), headers={'content-type': ct, 'access-control-allow-origin': '*'})
+        stats['missing'].append(url); return r.fulfill(status=404, body='')
+    m = re.search(r'/geojson/(ne_[a-z0-9_]+)\.geojson$', url)
+    if m:
+        p = os.path.join(NE, m.group(1) + '.geojson')
+        if os.path.isfile(p):
+            stats['ne'] += 1
+            return r.fulfill(status=200, body=open(p, 'rb').read(), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
+        stats['missing'].append(url); return r.fulfill(status=404, body='')
+    m = re.match(r'https://s3\.amazonaws\.com/elevation-tiles-prod/terrarium/(\d+)/(\d+)/(\d+)\.png', url)
+    if m:
+        stats['tiles'] += 1
+        return r.fulfill(status=200, body=tile_png(*map(int, m.groups())), headers={'content-type': 'image/png', 'access-control-allow-origin': '*'})
+    if 'overpass' in url or 'kumi.systems' in url or 'mail.ru' in url:
+        stats['overpass'] += 1
+        return r.fulfill(status=200, body=json.dumps(overpass_json()), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
+    if 'tile.openstreetmap.org' in url:
+        return r.fulfill(status=200, body=blank_png(), headers={'content-type': 'image/png'})
+    if 'nominatim' in url:
+        return r.fulfill(status=200, body=json.dumps([{'lat': '51.78', 'lon': '10.62', 'display_name': 'Harz, Deutschland', 'name': 'Harz', 'boundingbox': ['51.5', '52.05', '10.1', '11.6']}]), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
+    if url.startswith('http://127.0.0.1'):
+        return r.continue_()
+    stats['missing'].append(url)
+    return r.fulfill(status=404, body='')
+
+def main():
+    httpd = serve()
+    with sync_playwright() as p:
+        b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'])
+        ctx = b.new_context(viewport={'width': 1400, 'height': 900}, accept_downloads=True)
+        ctx.route('**/*', route)
+        page = ctx.new_page()
+        logs = []
+        page.on('console', lambda m: logs.append(f'{m.type}: {m.text}'))
+        page.on('pageerror', lambda e: logs.append(f'pageerror: {e}'))
+        page.goto('http://127.0.0.1:8765/index.html')
+        page.wait_for_function('window.__topo && window.__topo.preview')
+        page.evaluate('localStorage.clear()')
+        if SZ == 'gebirge':
+            page.fill('#q', 'Harz'); page.click('#btnSearch')
+            page.wait_for_selector('#results li'); page.click('#results li')
+            page.fill('#km', '60'); page.dispatch_event('#km', 'change')
+        elif SZ == 'europa':
+            page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 50.5, lon: 12.0 }; }""")
+            page.click('#kmPresets button[data-km="4000"]')
+            page.fill('#name', 'Europa'); page.dispatch_event('#name', 'change')
+            page.click('#st5 summary'); page.fill('#textTop', 'EUROPA'); page.dispatch_event('#textTop', 'change')
+        elif SZ == 'kreis':
+            page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 46.6, lon: 10.0 }; }""")
+            page.fill('#km', '300'); page.dispatch_event('#km', 'change')
+            page.click('#st2 summary'); page.click('#shape button[data-v="circle"]')
+            page.click('#st6 summary'); page.select_option('#preset', 'klassisch')
+        page.screenshot(path=f'{OUT}/ui_{SZ}_vorher.png')
+        t0 = time.time()
+        page.click('#btnBuild')
+        page.wait_for_function("!document.getElementById('out').hidden || !document.getElementById('err').hidden", timeout=240000)
+        dt = time.time() - t0
+        err = page.text_content('#err') if page.is_visible('#err') else ''
+        stats_txt = page.inner_text('#stats') if page.is_visible('#out') else ''
+        warns = page.inner_text('#warns') if page.is_visible('#out') else ''
+        time.sleep(1.0)
+        page.screenshot(path=f'{OUT}/ui_{SZ}_3d.png')
+        files = {}
+        if not err:
+            for btn, name in [('#dl3mf', '3mf'), ('#dlStl', 'zip'), ('#dlRep', 'txt')]:
+                with page.expect_download(timeout=120000) as d:
+                    page.click(btn)
+                path = f'{OUT}/browser_{SZ}.{name}'
+                d.value.save_as(path)
+                files[name] = os.path.getsize(path)
+        page.click('.tabs button[data-tab="map"]'); time.sleep(0.5)
+        page.screenshot(path=f'{OUT}/ui_{SZ}_karte.png')
+        print(json.dumps({'szenario': SZ, 'sekunden': round(dt, 1), 'fehler': err, 'dateien': files, 'stats': stats_txt, 'hinweise': warns, 'abrufe': {k: v for k, v in stats.items() if k != 'missing'}, 'fehlend': stats['missing'][:8], 'konsole': [l for l in logs if 'error' in l.lower()][:10]}, ensure_ascii=False, indent=1))
+        b.close()
+    httpd.shutdown()
+
+main()

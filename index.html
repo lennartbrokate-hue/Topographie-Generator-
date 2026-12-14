@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topografie-Generator</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 26 L11 10 L16 18 L21 8 L30 26 Z' fill='%233F7D58'/%3E%3Cpath d='M21 8 L24.5 15 L22 14 L20 16 L18 13 Z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <h1>Topografie-Generator <span id="ver"></span></h1>
+  <nav>
+    <button id="btnSave" class="ghost" title="Einstellungen als Datei speichern">Einstellungen speichern</button>
+    <label class="ghost btnlike" title="Gespeicherte Einstellungen laden">Einstellungen laden<input id="fileLoad" type="file" accept=".json,application/json" hidden></label>
+    <a class="ghost btnlike" href="https://github.com/lennartbrokate-hue/Topographie-Generator-#readme" target="_blank" rel="noopener">Anleitung</a>
+  </nav>
+</header>
+<main>
+<aside id="side">
+  <details open id="st1"><summary><b>1</b> Gebiet <small data-sum="1"></small></summary>
+    <div class="row"><input id="q" type="search" placeholder="Ort, Gebirge, Land oder „54.09, 12.14“"><button id="btnSearch">Suchen</button></div>
+    <ul id="results"></ul>
+    <label>Name (Rückseite, Dateiname)<input id="name" type="text" maxlength="40"></label>
+    <label>Breite des Geländes in der Natur
+      <span class="row"><input id="kmRange" type="range" min="0" max="1000" step="1"><input id="km" type="number" min="1" max="6000" step="any" class="num"><span class="unit">km</span></span>
+    </label>
+    <div class="chips" id="kmPresets">
+      <button data-km="15">Tal · 15 km</button><button data-km="60">Gebirge · 60 km</button><button data-km="250">Region · 250 km</button><button data-km="900">Land · 900 km</button><button data-km="4000">Europa · 4.000 km</button>
+    </div>
+    <p class="hint" id="areaInfo"></p>
+    <p class="hint">Karte verschieben = Ausschnitt verschieben. Der Ausschnitt bleibt immer in der Kartenmitte.</p>
+  </details>
+
+  <details id="st2"><summary><b>2</b> Form und Größe <small data-sum="2"></small></summary>
+    <div class="seg" id="shape">
+      <button data-v="square">Quadrat</button><button data-v="rect">Rechteck</button><button data-v="circle">Kreis</button><button data-v="hex">Sechseck</button>
+    </div>
+    <div class="row">
+      <label>Breite <span class="row"><input id="width" type="number" min="80" max="236" step="1" class="num"><span class="unit">mm</span></span></label>
+      <label id="lblHeight">Höhe <span class="row"><input id="height" type="number" min="60" max="236" step="1" class="num"><span class="unit">mm</span></span></label>
+    </div>
+    <p class="hint">P1S: bis etwa 210 mm mit Reinigungsturm (mehrfarbig), einfarbig bis etwa 236 mm.</p>
+  </details>
+
+  <details id="st3"><summary><b>3</b> Relief <small data-sum="3"></small></summary>
+    <div class="seg" id="reliefMode"><button data-v="height">Reliefhöhe vorgeben</button><button data-v="factor">Überhöhung vorgeben</button></div>
+    <label id="lblRH">Reliefhöhe (tiefster bis höchster Punkt)<span class="row"><input id="reliefH" type="range" min="2" max="40" step="0.5"><input id="reliefHn" type="number" min="1" max="60" step="0.5" class="num"><span class="unit">mm</span></span></label>
+    <label id="lblRF">Überhöhung<span class="row"><input id="reliefF" type="number" min="1" max="2000" step="any" class="num"><span class="unit">-fach</span></span></label>
+    <div class="row">
+      <label>Sockel <span class="row"><input id="base" type="number" min="1.2" max="6" step="0.2" class="num"><span class="unit">mm</span></span></label>
+      <label>Glättung <select id="smooth"><option value="0">aus</option><option value="1">leicht</option><option value="2">stark</option></select></label>
+    </div>
+    <p class="hint" id="reliefInfo">Die Überhöhung ergibt sich aus der Reliefhöhe und dem Gelände im Ausschnitt.</p>
+  </details>
+
+  <details id="st4"><summary><b>4</b> Gewässer <small data-sum="4"></small></summary>
+    <label class="check"><input id="wSea" type="checkbox"> Meer (eben, in Wasserfarbe)</label>
+    <label class="check"><input id="wLakes" type="checkbox"> Seen (eben, in Wasserfarbe)</label>
+    <label>Flüsse <select id="wRivers"><option value="color">in Wasserfarbe</option><option value="carve">nur eingetieft (keine Farbwechsel)</option><option value="off">keine</option></select></label>
+    <label>Flussbreite <span class="row"><input id="wRiverW" type="number" min="0.6" max="3" step="0.1" class="num"><span class="unit">mm</span></span></label>
+    <label class="check" id="lblStreams"><input id="wStreams" type="checkbox"> auch Bäche (nur OpenStreetMap, viele Daten)</label>
+    <p class="hint" id="waterInfo"></p>
+  </details>
+
+  <details id="st5"><summary><b>5</b> Rahmen und Schrift <small data-sum="5"></small></summary>
+    <label class="check"><input id="frameOn" type="checkbox"> Rahmen</label>
+    <div class="row">
+      <label>Breite <span class="row"><input id="frameW" type="number" min="6" max="24" step="0.5" class="num"><span class="unit">mm</span></span></label>
+      <label>Höhe <span class="row"><input id="frameH" type="number" min="2" max="40" step="0.2" class="num"><span class="unit">mm</span></span></label>
+    </div>
+    <label>Text oben<input id="textTop" type="text" maxlength="40"></label>
+    <label>Text unten<input id="textBottom" type="text" maxlength="60"></label>
+    <div class="chips"><button id="btnCoords">Koordinaten unten einsetzen</button></div>
+    <label>Schrift <select id="font"><option value="fira-xb">Fira Sans ExtraBold</option><option value="fira-b">Fira Sans Bold</option></select></label>
+    <label class="check"><input id="backOn" type="checkbox"> Rückseite: Quellenhinweis, Maßstab, Koordinaten einprägen</label>
+    <label>Eigene Zeile auf der Rückseite<input id="backCustom" type="text" maxlength="60" placeholder="z. B. Name und Kurzanschrift (Herstellerangabe)"></label>
+  </details>
+
+  <details id="st6"><summary><b>6</b> Farben <small data-sum="6"></small></summary>
+    <label>Vorlage <select id="preset"></select></label>
+    <table id="fils"></table>
+    <div class="chips"><button id="btnAddFil">Filament hinzufügen</button></div>
+    <table id="slots"></table>
+    <p class="hint">Gewässer in eigener Farbe kosten Farbwechsel: Meer und Seen wenige, Flüsse am Hang einen je Schicht. Wasserfarbe = Landfarbe druckt einfarbig.</p>
+  </details>
+
+  <div id="actions">
+    <button id="btnBuild" class="primary">Modell erzeugen</button>
+    <button id="btnCancel" class="ghost" hidden>Abbrechen</button>
+  </div>
+  <div id="busy" hidden><div class="bar"><i></i></div><span id="busyText"></span></div>
+  <div id="err" class="err" hidden></div>
+  <section id="out" hidden>
+    <h2>Ergebnis</h2>
+    <p id="stale" class="hint" hidden>Einstellungen geändert – „Modell erzeugen“ übernimmt sie. Die Downloads gehören noch zum gezeigten Modell.</p>
+    <dl id="stats"></dl>
+    <ul id="warns"></ul>
+    <div class="dl">
+      <button id="dl3mf" class="primary">Bambu-Studio-Projekt (.3mf)</button>
+      <button id="dlStl">STL-Dateien (.zip)</button>
+      <button id="dlRep">Prüfbericht (.txt)</button>
+    </div>
+    <details><summary>Quellenangabe fürs Angebot und den Beileger</summary><p id="credits" class="credits"></p></details>
+  </section>
+</aside>
+<section id="view">
+  <div class="tabs"><button data-tab="map" class="on">Karte</button><button data-tab="3d">3D-Vorschau</button></div>
+  <div id="map"></div>
+  <div id="three" hidden></div>
+</section>
+</main>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

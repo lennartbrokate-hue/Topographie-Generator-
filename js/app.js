@@ -1,0 +1,523 @@
+// app.js – Oberfläche: Gebiet wählen, Einstellungen, Daten laden, Rechenprozess, Vorschau, Downloads.
+import { planGeometry, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M } from './proj.js';
+import { searchPlaces, parseCoords, fetchDem, chooseZoom, buildQuery, fetchOverpass, parseWater, fetchNaturalEarth, minPerimeter } from './data.js';
+import { Preview } from './preview.js';
+
+const $ = (id) => document.getElementById(id);
+const fmt = (v, d = 0) => Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+const PRESETS = {
+  zweifarbig: { label: 'Zweifarbig – Weiß, Wasser blau', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 2 } },
+  klassisch: { label: 'Klassisch – Weiß, Blau, Anthrazit-Rahmen', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA'], ['#545454', 'Dunkelgrau', 'PLA']], slots: { land: 1, water: 2, frame: 3, text: 1 } },
+  matt: { label: 'Matt – Elfenbein, Eisblau, Anthrazit', filaments: [['#F2EEE4', 'Elfenbein matt', 'PLA-Matte'], ['#A3D8E1', 'Eisblau matt', 'PLA-Matte'], ['#3B3B3B', 'Anthrazit matt', 'PLA-Matte']], slots: { land: 1, water: 2, frame: 3, text: 1 } },
+  nacht: { label: 'Nacht – Schwarz, Blau, Gold', filaments: [['#000000', 'Schwarz', 'PLA'], ['#0A2989', 'Blau', 'PLA'], ['#E4BD68', 'Gold', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 3 } },
+  einfarbig: { label: 'Einfarbig – nur Relief', filaments: [['#F4F4F4', 'Weiß', 'PLA']], slots: { land: 1, water: 1, frame: 1, text: 1 } },
+};
+const KINDS = [['PLA', 'PLA Basic'], ['PLA-Matte', 'PLA Matte'], ['PETG-HF', 'PETG HF']];
+const SLOT_ROWS = [['land', 'Gelände'], ['water', 'Gewässer'], ['frame', 'Rahmen'], ['text', 'Schrift']];
+
+const S = { params: withDefaults(null), dem: null, water: null, worker: null, built: null, abort: null, busy: false };
+try {
+  const saved = JSON.parse(localStorage.getItem('topografie.params') || 'null');
+  if (saved) S.params = withDefaults(saved);
+} catch (e) { /* kein Speicher */ }
+
+// ---------------------------------------------------------------------------
+// Karte
+// ---------------------------------------------------------------------------
+const map = L.map('map', { zoomControl: true, worldCopyJump: true }).setView([S.params.center.lat, S.params.center.lon], 7);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende' }).addTo(map);
+const outerPoly = L.polygon([], { color: '#2f6b4f', weight: 1.5, dashArray: '5 5', fill: false, interactive: false }).addTo(map);
+const innerPoly = L.polygon([], { color: '#2f6b4f', weight: 2.5, fillOpacity: 0.08, interactive: false }).addTo(map);
+const cross = L.marker([0, 0], { interactive: false, icon: L.divIcon({ className: '', html: '<div style="width:14px;height:14px;margin:-7px 0 0 -7px;border:2px solid #2f6b4f;border-radius:50%"></div>' }) }).addTo(map);
+let programmatic = false;
+
+function drawArea(fit) {
+  const plan = planGeometry(S.params);
+  outerPoly.setLatLngs(plan.outer);
+  innerPoly.setLatLngs(plan.inner);
+  cross.setLatLng([S.params.center.lat, S.params.center.lon]);
+  if (fit) {
+    const z = map.getBoundsZoom(L.latLngBounds(plan.outer), false, L.point(60, 60));
+    programmatic = true;
+    map.setView([S.params.center.lat, S.params.center.lon], Math.min(16, z), { animate: false });
+    programmatic = false;
+  }
+  updateInfo(plan);
+}
+
+map.on('move', () => {
+  if (programmatic) return;
+  const c = map.getCenter();
+  S.params.center = { lat: +c.lat.toFixed(5), lon: +(((c.lng + 540) % 360) - 180).toFixed(5) };
+  drawArea(false);
+});
+map.on('moveend', () => { if (!programmatic) changed(); });
+
+// ---------------------------------------------------------------------------
+// Bedienelemente
+// ---------------------------------------------------------------------------
+const kmToRange = (km) => Math.round((Math.log(Math.max(1, km)) / Math.log(6000)) * 1000);
+const rangeToKm = (v) => { const km = 6000 ** (v / 1000); return km < 10 ? +km.toFixed(1) : km < 100 ? Math.round(km) : Math.round(km / 10) * 10; };
+
+function segSet(id, v) {
+  for (const b of $(id).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === v);
+}
+
+function toUI() {
+  const p = S.params;
+  $('ver').textContent = 'Version ' + VERSION;
+  $('name').value = p.name;
+  $('km').value = +(p.groundWidth / 1000).toFixed(2);
+  $('kmRange').value = kmToRange(p.groundWidth / 1000);
+  segSet('shape', p.shape);
+  $('width').value = p.width;
+  $('height').value = p.height;
+  $('lblHeight').hidden = p.shape !== 'rect';
+  segSet('reliefMode', p.relief.mode);
+  $('reliefH').value = p.relief.height;
+  $('reliefHn').value = p.relief.height;
+  $('reliefF').value = p.relief.factor;
+  $('lblRH').hidden = p.relief.mode !== 'height';
+  $('lblRF').hidden = p.relief.mode !== 'factor';
+  $('base').value = p.relief.base;
+  $('smooth').value = String(p.relief.smooth);
+  $('wSea').checked = p.water.sea;
+  $('wLakes').checked = p.water.lakes;
+  $('wRivers').value = p.water.rivers;
+  $('wRiverW').value = p.water.riverWidth;
+  $('wStreams').checked = !!p.water.streams;
+  $('lblStreams').hidden = p.groundWidth > OSM_MAX_M;
+  $('frameOn').checked = p.frame.enabled;
+  $('frameW').value = p.frame.width;
+  $('frameH').value = p.frame.height;
+  $('textTop').value = p.text.top;
+  $('textTop').dataset.auto = p.text.top === (p.name || '').toUpperCase() ? '1' : '0';
+  $('textBottom').value = p.text.bottom;
+  $('font').value = p.text.font;
+  $('backOn').checked = p.back.enabled;
+  $('backCustom').value = p.back.custom;
+  renderFilaments();
+  summaries();
+}
+
+function num(id, lo, hi, def) {
+  const v = parseFloat(String($(id).value).replace(',', '.'));
+  return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
+}
+
+function fromUI() {
+  const p = S.params;
+  p.name = $('name').value.trim();
+  p.groundWidth = num('km', 1, 6000, 60) * 1000;
+  p.width = num('width', 80, 236, 200);
+  p.height = num('height', 60, 236, 150);
+  p.relief.height = num('reliefHn', 1, 60, 14);
+  p.relief.factor = num('reliefF', 1, 2000, 10);
+  p.relief.base = num('base', 1.2, 6, 2);
+  p.relief.smooth = +$('smooth').value;
+  p.water.sea = $('wSea').checked;
+  p.water.lakes = $('wLakes').checked;
+  p.water.rivers = $('wRivers').value;
+  p.water.riverWidth = num('wRiverW', 0.6, 3, 1);
+  p.water.streams = $('wStreams').checked;
+  p.frame.enabled = $('frameOn').checked;
+  p.frame.width = num('frameW', 6, 24, 12);
+  p.frame.height = num('frameH', 2, 40, 4);
+  p.text.top = $('textTop').value;
+  p.text.bottom = $('textBottom').value;
+  p.text.font = $('font').value;
+  p.back.enabled = $('backOn').checked;
+  p.back.custom = $('backCustom').value;
+}
+
+function changed() {
+  fromUI();
+  try { localStorage.setItem('topografie.params', JSON.stringify(S.params)); } catch (e) { /* egal */ }
+  $('lblHeight').hidden = S.params.shape !== 'rect';
+  $('lblRH').hidden = S.params.relief.mode !== 'height';
+  $('lblRF').hidden = S.params.relief.mode !== 'factor';
+  $('lblStreams').hidden = S.params.groundWidth > OSM_MAX_M;
+  drawArea(false);
+  summaries();
+  if (S.built) $('stale').hidden = JSON.stringify(S.built.params) === JSON.stringify(S.params);
+}
+
+function updateInfo(plan) {
+  const p = S.params;
+  const src = plan.source === 'osm' ? 'OpenStreetMap' : plan.source === 'ne10' ? 'Natural Earth (1:10 Mio.)' : 'Natural Earth (1:50 Mio.)';
+  const cellM = plan.cell / plan.scale;
+  const z = chooseZoom(plan.bbox, cellM);
+  $('areaInfo').textContent = `Maßstab 1:${fmtInt(plan.ratio)} · Gelände ${fmt(plan.groundW / 1000, plan.groundW < 1e4 ? 1 : 0)} × ${fmt(plan.groundH / 1000, plan.groundH < 1e4 ? 1 : 0)} km · Mitte ${fmtCoord(p.center.lat, p.center.lon)}`;
+  $('waterInfo').textContent = `Gewässer aus ${src}${plan.source === 'osm' ? ' (bis 60 km Kartenbreite)' : ' (ab 60 km Kartenbreite; nur größere Seen und Flüsse)'}. Höhendaten: Terrain Tiles, Zoomstufe ${z} (ca. ${fmt(Math.max(1, (2 * Math.PI * 6378137 * Math.cos(p.center.lat * Math.PI / 180)) / (256 * 2 ** z)))} m je Punkt).`;
+}
+
+function summaries() {
+  const p = S.params;
+  const set = (n, t) => { const el = document.querySelector(`[data-sum="${n}"]`); if (el) el.textContent = t; };
+  set(1, `${p.name || 'ohne Name'} · ${fmt(p.groundWidth / 1000, p.groundWidth < 1e4 ? 1 : 0)} km`);
+  set(2, `${{ square: 'Quadrat', rect: 'Rechteck', circle: 'Kreis', hex: 'Sechseck' }[p.shape]} ${p.shape === 'rect' ? `${p.width} × ${p.height}` : p.width} mm`);
+  set(3, p.relief.mode === 'height' ? `${fmt(p.relief.height, 1)} mm Relief` : `${fmt(p.relief.factor)}-fach überhöht`);
+  set(4, [p.water.sea && 'Meer', p.water.lakes && 'Seen', p.water.rivers !== 'off' && (p.water.rivers === 'color' ? 'Flüsse' : 'Flüsse eingetieft')].filter(Boolean).join(', ') || 'keine');
+  set(5, p.frame.enabled ? [p.text.top, p.text.bottom].filter((s) => s && s.trim()).join(' / ') || 'Rahmen ohne Text' : 'ohne Rahmen');
+  set(6, p.filaments.map((f) => f.label).join(', '));
+}
+
+// Filamente und Zuordnung
+function renderFilaments() {
+  const p = S.params;
+  const sel = $('preset');
+  if (!sel.options.length) {
+    sel.add(new Option('– eigene Farben –', ''));
+    for (const [k, v] of Object.entries(PRESETS)) sel.add(new Option(v.label, k));
+  }
+  const t = $('fils');
+  t.innerHTML = '';
+  p.filaments.forEach((f, i) => {
+    const tr = t.insertRow();
+    tr.insertCell().textContent = `F${i + 1}`;
+    const c1 = tr.insertCell();
+    const col = document.createElement('input');
+    col.type = 'color'; col.value = f.color;
+    col.oninput = () => { f.color = col.value.toUpperCase(); $('preset').value = ''; recolor(); };
+    c1.appendChild(col);
+    const c2 = tr.insertCell();
+    const lab = document.createElement('input');
+    lab.type = 'text'; lab.value = f.label;
+    lab.oninput = () => { f.label = lab.value; summaries(); };
+    c2.appendChild(lab);
+    const c3 = tr.insertCell();
+    const kind = document.createElement('select');
+    for (const [k, l] of KINDS) kind.add(new Option(l, k));
+    kind.value = f.kind || 'PLA';
+    kind.onchange = () => { f.kind = kind.value; };
+    c3.appendChild(kind);
+    const c4 = tr.insertCell();
+    if (p.filaments.length > 1) {
+      const rm = document.createElement('button');
+      rm.textContent = '×'; rm.title = 'Filament entfernen';
+      rm.onclick = () => {
+        p.filaments.splice(i, 1);
+        for (const k of Object.keys(p.slots)) { if (p.slots[k] === i + 1) p.slots[k] = 1; else if (p.slots[k] > i + 1) p.slots[k]--; }
+        $('preset').value = '';
+        renderFilaments(); changed();
+      };
+      c4.appendChild(rm);
+    }
+  });
+  $('btnAddFil').hidden = p.filaments.length >= 4;
+  const st = $('slots');
+  st.innerHTML = '';
+  for (const [k, l] of SLOT_ROWS) {
+    const tr = st.insertRow();
+    tr.insertCell().textContent = l;
+    const s = document.createElement('select');
+    p.filaments.forEach((f, i) => s.add(new Option(`F${i + 1} – ${f.label}`, String(i + 1))));
+    s.value = String(Math.min(p.slots[k], p.filaments.length));
+    s.onchange = () => { p.slots[k] = +s.value; $('preset').value = ''; recolor(); changed(); };
+    tr.insertCell().appendChild(s);
+  }
+}
+
+function applyPreset(key) {
+  const pr = PRESETS[key];
+  if (!pr) return;
+  S.params.filaments = pr.filaments.map(([color, label, kind]) => ({ color, label, kind }));
+  S.params.slots = { ...pr.slots };
+  renderFilaments();
+  recolor();
+  changed();
+}
+
+function recolor() {
+  if (S.built) S.preview.setColors(S.params.filaments.map((f) => f.color), S.built.meshes.map((m) => m.slot));
+  summaries();
+}
+
+// ---------------------------------------------------------------------------
+// Suche
+// ---------------------------------------------------------------------------
+async function doSearch() {
+  const q = $('q').value.trim();
+  const ul = $('results');
+  ul.innerHTML = '';
+  if (!q) return;
+  const c = parseCoords(q);
+  if (c) { goTo({ lat: c.lat, lon: c.lon, short: '', bbox: null }); return; }
+  ul.innerHTML = '<li>Suche …</li>';
+  try {
+    const res = await searchPlaces(q);
+    ul.innerHTML = '';
+    if (!res.length) ul.innerHTML = '<li>Nichts gefunden.</li>';
+    for (const r of res) {
+      const li = document.createElement('li');
+      li.textContent = r.name;
+      li.onclick = () => { goTo(r); ul.innerHTML = ''; };
+      ul.appendChild(li);
+    }
+  } catch (e) {
+    ul.innerHTML = `<li>Suche nicht erreichbar: ${e.message}</li>`;
+  }
+}
+
+function goTo(r) {
+  S.params.center = { lat: +r.lat.toFixed(5), lon: +r.lon.toFixed(5) };
+  if (r.short) {
+    S.params.name = r.short;
+    $('name').value = r.short;
+    if (!$('textTop').value.trim() || $('textTop').dataset.auto === '1') { $('textTop').value = r.short.toUpperCase(); $('textTop').dataset.auto = '1'; }
+  }
+  if (r.bbox) {
+    // Breite aus dem Umriss des Suchtreffers (Gebirge, Land …), etwas Rand dazu
+    const [s, w, n, e] = r.bbox;
+    const kmW = Math.abs(e - w) * 111.32 * Math.cos(((s + n) / 2) * Math.PI / 180), kmH = Math.abs(n - s) * 111.32;
+    const plan = planGeometry(S.params);
+    const ratio = plan.dims.innerH / plan.dims.innerW;
+    let km = Math.max(kmW, kmH / ratio) * 1.12;
+    if (km > 3) {
+      km = km < 10 ? +km.toFixed(1) : km < 100 ? Math.round(km) : Math.round(km / 10) * 10;
+      $('km').value = Math.min(6000, km);
+      $('kmRange').value = kmToRange(km);
+    }
+  }
+  changed();
+  drawArea(true);
+}
+
+// ---------------------------------------------------------------------------
+// Daten laden und rechnen
+// ---------------------------------------------------------------------------
+function busy(text, frac) {
+  $('busy').hidden = false;
+  $('busyText').textContent = text;
+  if (frac != null) $('busy').querySelector('i').style.width = `${Math.round(Math.min(1, frac) * 100)}%`;
+}
+
+function setBusy(on) {
+  S.busy = on;
+  $('btnBuild').disabled = on;
+  $('btnCancel').hidden = !on;
+  if (!on) $('busy').hidden = true;
+  for (const b of ['dl3mf', 'dlStl', 'dlRep']) $(b).disabled = on;
+}
+
+const covers = (have, need) => have && have[0] <= need[0] && have[1] <= need[1] && have[2] >= need[2] && have[3] >= need[3];
+const expand = (b, f) => { const dl = (b[3] - b[1]) * f, dn = (b[2] - b[0]) * f; return [Math.max(-85, b[0] - dn), b[1] - dl, Math.min(85, b[2] + dn), b[3] + dl]; };
+
+async function ensureDem(plan, signal) {
+  const cellM = plan.cell / plan.scale;
+  const z = chooseZoom(plan.bbox, cellM);
+  if (S.dem && covers(S.dem.bbox, plan.bbox) && S.dem.z >= z) return S.dem;
+  busy('Höhendaten laden …', 0.02);
+  S.dem = await fetchDem(expand(plan.bbox, 0.03), cellM, { signal, onProgress: (f) => busy(`Höhendaten laden … ${Math.round(f * 100)} %`, 0.02 + f * 0.2) });
+  return S.dem;
+}
+
+async function ensureWater(plan, signal) {
+  const p = S.params;
+  if (!p.water.sea && !p.water.lakes && p.water.rivers === 'off') return { source: null, sea: null, lakes: [], rivers: [] };
+  const W = S.water;
+  const same = W && W.source === plan.source && covers(W.bbox, plan.bbox) && (plan.source === 'osm' ? W.streams === !!p.water.streams && W.minPerim <= minPerimeter(plan.scale) * 1.01 : Math.abs(Math.log(W.groundW / p.groundWidth)) < 0.15);
+  if (same) return W;
+  const bbox = expand(plan.bbox, 0.12);
+  let w;
+  if (plan.source === 'osm') {
+    const minPerim = minPerimeter(plan.scale);
+    const res = await fetchOverpass(buildQuery(bbox, minPerim, { streams: p.water.streams }), { signal, busy: (t) => busy(t, 0.25) });
+    const pw = parseWater(res.json);
+    w = { source: 'osm', bbox, minPerim, streams: !!p.water.streams, sea: pw.coast.length ? { coast: pw.coast } : null, lakes: pw.lakes, rivers: pw.rivers, server: res.server };
+  } else {
+    const ne = await fetchNaturalEarth(bbox, plan.source, p.center.lat, p.groundWidth, { signal, busy: (t) => busy(t, 0.25) });
+    w = { source: plan.source, bbox, groundW: p.groundWidth, sea: ne.sea, lakes: ne.lakes, rivers: ne.rivers };
+  }
+  S.water = w;
+  return w;
+}
+
+function runWorker(msg, transfer, onProgress) {
+  return new Promise((resolve, reject) => {
+    const w = S.worker;
+    const id = Math.random().toString(36).slice(2);
+    const onMsg = (ev) => {
+      const m = ev.data;
+      if (m.type === 'progress') { onProgress && onProgress(m); return; }
+      if (m.id && m.id !== id && m.type !== 'built') return;
+      w.removeEventListener('message', onMsg);
+      w.removeEventListener('error', onErr);
+      if (m.type === 'error') reject(new Error(m.message));
+      else resolve(m);
+    };
+    const onErr = (ev) => { w.removeEventListener('message', onMsg); reject(new Error(ev.message || 'Rechenprozess abgebrochen')); };
+    w.addEventListener('message', onMsg);
+    w.addEventListener('error', onErr);
+    w.postMessage({ ...msg, id }, transfer || []);
+  });
+}
+
+async function build() {
+  if (S.busy) return;
+  fromUI();
+  $('err').hidden = true;
+  setBusy(true);
+  const abort = new AbortController();
+  S.abort = abort;
+  try {
+    const plan = planGeometry(S.params);
+    const dem = await ensureDem(plan, abort.signal);
+    const water = await ensureWater(plan, abort.signal);
+    busy('Modell rechnen …', 0.3);
+    if (S.worker) S.worker.terminate();
+    S.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    const demCopy = { ...dem, data: dem.data.slice() };
+    const t0 = performance.now();
+    const res = await runWorker({ type: 'build', params: JSON.parse(JSON.stringify(S.params)), dem: demCopy, water }, [demCopy.data.buffer], (m) => busy(`${m.step} …`, 0.3 + m.frac * 0.68));
+    S.built = { ...res, params: JSON.parse(JSON.stringify(S.params)), ms: performance.now() - t0 };
+    showResult();
+    S.preview.show(res.meshes, S.params.filaments.map((f) => f.color));
+    showTab('3d');
+  } catch (e) {
+    if (e.name !== 'AbortError') {
+      $('err').textContent = e.message || String(e);
+      $('err').hidden = false;
+      console.error(e);
+    }
+  } finally {
+    setBusy(false);
+    S.abort = null;
+  }
+}
+
+function cancel() {
+  if (S.abort) S.abort.abort();
+  if (S.worker) { S.worker.terminate(); S.worker = null; S.built = null; $('out').hidden = true; }
+  setBusy(false);
+}
+
+function showResult() {
+  const b = S.built, r = b.report, m = b.meta, p = b.params;
+  const dl = $('stats');
+  dl.innerHTML = '';
+  const add = (k, v) => { const dt = document.createElement('dt'); dt.textContent = k; const dd = document.createElement('dd'); dd.textContent = v; dl.append(dt, dd); };
+  const outerW = p.width, outerH = p.shape === 'rect' ? p.height : p.shape === 'hex' ? p.width * Math.sqrt(3) / 2 : p.width;
+  add('Größe', `${fmt(outerW)} × ${fmt(outerH)} × ${fmt(r.height_mm, 1)} mm`);
+  add('Maßstab', `1:${fmtInt(m.ratio)}`);
+  add('Überhöhung', `${m.exaggeration < 10 ? fmt(m.exaggeration, 1) : fmtInt(m.exaggeration)}-fach`);
+  add('Gelände', `${fmtInt(m.lo)} bis ${fmtInt(m.hi)} m${m.sea ? ' (Meer = 0 m)' : ''}`);
+  add('Gewässer', [m.sea && 'Meer', m.lakes && `${m.lakes} Seen (${m.flatLakes} eben)`, m.rivers && 'Flüsse'].filter(Boolean).join(', ') || 'keine');
+  add('Material', `ca. ${fmt(r.material_g)} g${r.tower_g ? ` (davon Turm ${fmt(r.tower_g)} g, Spülen ${fmt(r.purge_g)} g)` : ''}`);
+  add('Druckzeit', `ca. ${Math.floor(r.time_s / 3600)} h ${Math.round((r.time_s % 3600) / 60)} min`);
+  add('Farbwechsel', fmt(r.swaps));
+  add('Teile', r.parts.map((q) => `${q.name} (F${q.filament})`).join(', '));
+  add('Rechenzeit', `${fmt(b.ms / 1000, 1)} s`);
+  const ul = $('warns');
+  ul.innerHTML = '';
+  for (const w of [...b.warnings, ...r.issues.map((x) => 'Prüfung: ' + x)]) { const li = document.createElement('li'); li.textContent = w; ul.appendChild(li); }
+  const cr = [];
+  cr.push('Höhendaten: Terrain Tiles (Mapzen, AWS Open Data). Europe terrain data produced using Copernicus data and information funded by the European Union – EU-DEM layers. SRTM, GMTED2010 and 3DEP terrain data courtesy of the U.S. Geological Survey. Global ETOPO1 terrain data: U.S. National Oceanic and Atmospheric Administration. (Weitere Länder: DATENQUELLEN.md)');
+  if (m.source === 'osm') cr.push('Gewässer: © OpenStreetMap-Mitwirkende, verfügbar unter der Open Database License (ODbL), openstreetmap.org/copyright');
+  else if (m.source) cr.push('Gewässer: Natural Earth (naturalearthdata.com), gemeinfrei');
+  $('credits').textContent = cr.join('\n');
+  $('out').hidden = false;
+  $('stale').hidden = true;
+  $('reliefInfo').textContent = `Letztes Modell: ${m.exaggeration < 10 ? fmt(m.exaggeration, 1) : fmtInt(m.exaggeration)}-fach überhöht, Gelände ${fmtInt(m.lo)}–${fmtInt(m.hi)} m.`;
+}
+
+const safeName = (s) => (String(s || 'Topografie').replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss')
+  .normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'Topografie');
+
+function download(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function exportFile(kind) {
+  if (!S.built || !S.worker || S.busy) return;
+  const base = `Topografie_${safeName(S.built.params.name)}`;
+  try {
+    busy('Datei schreiben …', 0.5);
+    if (kind === '3mf') {
+      const thumbs = await S.preview.thumbnails();
+      const m = await runWorker({ type: 'export3mf', thumbs }, []);
+      download(m.bytes, base + '.3mf', 'model/3mf');
+    } else if (kind === 'stl') {
+      const m = await runWorker({ type: 'exportStl' }, []);
+      download(m.bytes, base + '_STL.zip', 'application/zip');
+    } else {
+      const m = await runWorker({ type: 'report' }, []);
+      download(new TextEncoder().encode(m.text), base + '_Pruefbericht.txt', 'text/plain');
+    }
+  } catch (e) {
+    $('err').textContent = e.message; $('err').hidden = false;
+  } finally {
+    $('busy').hidden = true;
+  }
+}
+
+function showTab(t) {
+  for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === t);
+  $('map').hidden = t !== 'map';
+  $('three').hidden = t !== '3d';
+  if (t === 'map') map.invalidateSize();
+  else S.preview.resize();
+}
+
+// ---------------------------------------------------------------------------
+// Ereignisse
+// ---------------------------------------------------------------------------
+function wire() {
+  $('btnSearch').onclick = doSearch;
+  $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  $('kmRange').oninput = () => { $('km').value = rangeToKm(+$('kmRange').value); changed(); };
+  $('kmRange').onchange = () => drawArea(true);
+  $('km').onchange = () => { $('kmRange').value = kmToRange(num('km', 1, 6000, 60)); changed(); drawArea(true); };
+  for (const b of $('kmPresets').querySelectorAll('button')) b.onclick = () => { $('km').value = b.dataset.km; $('kmRange').value = kmToRange(+b.dataset.km); changed(); drawArea(true); };
+  for (const b of $('shape').querySelectorAll('button')) b.onclick = () => { S.params.shape = b.dataset.v; segSet('shape', b.dataset.v); changed(); drawArea(true); };
+  for (const b of $('reliefMode').querySelectorAll('button')) b.onclick = () => { S.params.relief.mode = b.dataset.v; segSet('reliefMode', b.dataset.v); changed(); };
+  $('reliefH').oninput = () => { $('reliefHn').value = $('reliefH').value; changed(); };
+  $('reliefHn').onchange = () => { $('reliefH').value = $('reliefHn').value; changed(); };
+  $('textTop').addEventListener('input', () => { $('textTop').dataset.auto = '0'; });
+  $('btnCoords').onclick = () => { $('textBottom').value = fmtCoord(S.params.center.lat, S.params.center.lon); changed(); };
+  $('preset').onchange = () => applyPreset($('preset').value);
+  $('btnAddFil').onclick = () => {
+    if (S.params.filaments.length >= 4) return;
+    S.params.filaments.push({ color: '#8E9089', label: 'Grau', kind: 'PLA' });
+    $('preset').value = '';
+    renderFilaments(); changed();
+  };
+  for (const id of ['name', 'width', 'height', 'reliefF', 'base', 'smooth', 'wSea', 'wLakes', 'wRivers', 'wRiverW', 'wStreams', 'frameOn', 'frameW', 'frameH', 'textTop', 'textBottom', 'font', 'backOn', 'backCustom']) {
+    $(id).addEventListener('change', () => { changed(); if (['width', 'height', 'frameOn', 'frameW'].includes(id)) drawArea(true); });
+  }
+  $('btnBuild').onclick = build;
+  $('btnCancel').onclick = cancel;
+  $('dl3mf').onclick = () => exportFile('3mf');
+  $('dlStl').onclick = () => exportFile('stl');
+  $('dlRep').onclick = () => exportFile('rep');
+  for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
+  $('btnSave').onclick = () => {
+    fromUI();
+    const txt = JSON.stringify({ generator: 'Topografie-Generator', version: VERSION, saved: new Date().toISOString(), params: S.params }, null, 2);
+    download(new TextEncoder().encode(txt), `Topografie_${safeName(S.params.name)}_Einstellungen.json`, 'application/json');
+  };
+  $('fileLoad').onchange = async () => {
+    const f = $('fileLoad').files[0];
+    if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      S.params = withDefaults(j.params || j);
+      toUI();
+      drawArea(true);
+    } catch (e) {
+      $('err').textContent = 'Datei nicht lesbar: ' + e.message; $('err').hidden = false;
+    }
+    $('fileLoad').value = '';
+  };
+}
+
+S.preview = new Preview($('three'));
+toUI();
+wire();
+drawArea(true);
+window.__topo = S; // für Tests
