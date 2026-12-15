@@ -10,7 +10,7 @@ Gehört zum Projekt „3D-Druckservice Rostock“ (Idee I-010 in der Ideensammlu
 
 1. **Gebiet:** Ort, Gebirge oder Land suchen (oder Koordinaten eingeben) und die Breite des Geländes in Kilometern wählen. Die Karte verschieben verschiebt den Ausschnitt; er bleibt immer in der Kartenmitte. Ein Suchtreffer mit Umriss (z. B. „Harz“, „Schweiz“) stellt die Breite passend ein.
 2. **Form und Größe:** Quadrat, Rechteck, Kreis, Sechseck; Standard 200 mm.
-3. **Relief:** Reliefhöhe in mm vorgeben (die Überhöhung ergibt sich daraus) oder eine feste Überhöhung (für Serien im gleichen Maßstab). Sockel und Glättung.
+3. **Relief:** Überhöhung **automatisch** (Standard: bis 35 km Kartenbreite real, darüber mit der Breite wachsend – z. B. Harz 60 km 1,5-fach, Alpen 300 km 6-fach, Deutschland 900 km 20-fach, Europa 80-fach), **Faktor** per Schnellwahl (Real, 1,5×, 2×, 3×, 5×, 10×, 20×, 50×, 100×) oder eigener Wert, oder **Reliefhöhe** in mm vorgeben. Der Hinweis darunter nennt die Reliefhöhe je 1.000 m Höhenunterschied. Sockel und Glättung.
 4. **Gewässer:** Meer und Seen eben in Wasserfarbe; Flüsse in Wasserfarbe, nur eingetieft oder gar nicht.
 5. **Rahmen und Schrift:** Rahmen mit Text oben und unten, Koordinaten auf Knopfdruck, eingeprägte Rückseite mit Quellenhinweis.
 6. **Farben:** Vorlagen oder bis zu 4 eigene Filamente; Gelände, Gewässer, Rahmen und Schrift frei zuordnen.
@@ -67,7 +67,7 @@ npm install manifold-3d@3.5.5 fflate@0.8.2 opentype.js@1.3.4 @fontsource/fira-sa
 NODE_MODULES=./node_modules node --import ./test/register.mjs test/model_test.mjs square 60 color
 
 # Browsertest mit nachgebildeten Diensten (Playwright, Chrome, Natural-Earth-Dateien in NE_DIR):
-python3 test/browser_test.py gebirge | europa | kreis
+python3 test/browser_test.py gebirge | real | europa | kreis
 ```
 
-Stand 14.12.2026 (Version 1.0): alle drei Browser-Szenarien und Modelltests für Quadrat, Rechteck, Kreis, Sechseck von 5 bis 3.000 km ohne Fehler; Projektdateien mit lib3mf und der Bambu-Importprüfung des Stadtkarten-Generators (`verify3mf.py`) ohne Fehler. Mit echten Höhendaten und echten Gewässern erst online prüfbar.
+Stand 15.12.2026 (Version 1.1, automatische Überhöhung): alle vier Browser-Szenarien und Modelltests für Quadrat, Rechteck, Kreis, Sechseck von 5 bis 3.000 km ohne Fehler; Projektdateien mit lib3mf und der Bambu-Importprüfung des Stadtkarten-Generators (`verify3mf.py`) ohne Fehler. Mit echten Höhendaten und echten Gewässern erst online prüfbar.

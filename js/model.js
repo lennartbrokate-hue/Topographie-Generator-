@@ -14,7 +14,7 @@ import * as G from './lib/geo.js';
 import { textStraight, textArc, hasFont } from './lib/text.js';
 import { coastWater } from './lib/coast.js';
 import { swapEstimate, towerEstimate, flushMatrix, BED, EXCLUDE } from './lib/checks.js';
-import { planGeometry, fmtCoord, fmtInt, VERSION } from './proj.js';
+import { planGeometry, fmtCoord, fmtInt, VERSION, chosenFactor, fmtFactor } from './proj.js';
 
 export { VERSION };
 const ZU = G.ZU;
@@ -536,11 +536,14 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   if (!Number.isFinite(lo)) { lo = 0; hi = 0; }
   if (anySea) lo = 0;
   const range = Math.max(1, hi - lo);
-  let k = p.relief.mode === 'factor' ? scale * p.relief.factor : p.relief.height / range;
+  const factor = chosenFactor(p);
+  let k = factor != null ? scale * factor : p.relief.height / range;
   const reliefMax = 60;
-  if (range * k > reliefMax) { k = reliefMax / range; warnings.push(`Relief auf ${reliefMax} mm begrenzt`); }
+  if (range * k > reliefMax) { k = reliefMax / range; warnings.push(`Relief auf ${reliefMax} mm begrenzt (Überhöhung dafür auf ${fmtFactor(k / scale)} gesenkt)`); }
   const exag = k / scale;
-  if (exag > 400) warnings.push(`Sehr starke Überhöhung (${fmtInt(exag)}-fach) – das Gelände ist fast flach; ggf. geringere Reliefhöhe wählen`);
+  const reliefMM = range * k;
+  if (reliefMM < 2 && hi > lo + 1) warnings.push(`Relief nur ${reliefMM.toFixed(1).replace('.', ',')} mm hoch (${fmtFactor(exag)}) – kaum sichtbar. Für mehr Wirkung eine höhere Überhöhung wählen.`);
+  if (factor == null && exag > 400) warnings.push(`Sehr starke Überhöhung (${fmtInt(exag)}-fach) – das Gelände ist fast flach; ggf. geringere Reliefhöhe wählen`);
 
   // Höhen (mm) je Knoten
   const Z = new Float64Array(N);
@@ -610,7 +613,7 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   if (p.back.enabled) {
     const lines = [
       p.name ? `${p.name} · ${fmtCoord(p.center.lat, p.center.lon)}` : fmtCoord(p.center.lat, p.center.lon),
-      `Maßstab 1:${fmtInt(plan.ratio)} · Überhöhung ${exag < 10 ? exag.toFixed(1).replace('.', ',') : fmtInt(exag)}-fach`,
+      `Maßstab 1:${fmtInt(plan.ratio)} · ${Math.abs(exag - 1) < 0.01 ? 'Höhen maßstabsgetreu' : `Höhen ${fmtFactor(exag)} überhöht`}`,
       ...(dem ? TERRAIN_BACK : []),
       water.source && (seaNote || lakes.length || !riverCS.isEmpty()) ? SOURCE_BACK[water.source] : '',
       p.back.custom || '',
@@ -681,7 +684,7 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
 
   const vol = finalParts.reduce((s, q) => s + G.vol3(q.mesh), 0);
   const meta = {
-    version: VERSION, ratio: plan.ratio, scale, exaggeration: exag, lo, hi, zTop, base, cell: c, nodes: N,
+    version: VERSION, ratio: plan.ratio, scale, exaggeration: exag, reliefMode: p.relief.mode, reliefMM, lo, hi, zTop, base, cell: c, nodes: N,
     groundW: plan.groundW, groundH: plan.groundH, source: water.source || null, demZoom: dem ? dem.z : null,
     lakes: lakes.length, flatLakes: lakeInfo.filter((x) => x && x.flat).length, sea: !seaCS.isEmpty(), rivers: !riverCS.isEmpty(),
     waterArea: waterCS.isEmpty() ? 0 : waterCS.area(), seconds: (Date.now() - t0) / 1000,

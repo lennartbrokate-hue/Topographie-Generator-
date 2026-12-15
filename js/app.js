@@ -1,5 +1,5 @@
 // app.js – Oberfläche: Gebiet wählen, Einstellungen, Daten laden, Rechenprozess, Vorschau, Downloads.
-import { planGeometry, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M } from './proj.js';
+import { planGeometry, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M, autoFactor, chosenFactor, fmtFactor, FACTOR_CHIPS, AUTO_REAL_KM } from './proj.js';
 import { searchPlaces, parseCoords, fetchDem, chooseZoom, buildQuery, fetchOverpass, parseWater, fetchNaturalEarth, minPerimeter } from './data.js';
 import { Preview } from './preview.js';
 
@@ -16,10 +16,13 @@ const PRESETS = {
 const KINDS = [['PLA', 'PLA Basic'], ['PLA-Matte', 'PLA Matte'], ['PETG-HF', 'PETG HF']];
 const SLOT_ROWS = [['land', 'Gelände'], ['water', 'Gewässer'], ['frame', 'Rahmen'], ['text', 'Schrift']];
 
-const S = { params: withDefaults(null), dem: null, water: null, worker: null, built: null, abort: null, busy: false };
+const S = { params: withDefaults({ pv: 2 }), dem: null, water: null, worker: null, built: null, abort: null, busy: false };
+S.params.pv = 2;
 try {
   const saved = JSON.parse(localStorage.getItem('topografie.params') || 'null');
-  if (saved) S.params = withDefaults(saved);
+  // Einstellungen aus Version 1.0: Relief auf die neue automatische Überhöhung umstellen
+  if (saved && !saved.pv) saved.relief = { ...(saved.relief || {}), mode: 'auto' };
+  if (saved) S.params = withDefaults({ ...saved, pv: 2 });
 } catch (e) { /* kein Speicher */ }
 
 // ---------------------------------------------------------------------------
@@ -74,12 +77,10 @@ function toUI() {
   $('width').value = p.width;
   $('height').value = p.height;
   $('lblHeight').hidden = p.shape !== 'rect';
-  segSet('reliefMode', p.relief.mode);
   $('reliefH').value = p.relief.height;
   $('reliefHn').value = p.relief.height;
   $('reliefF').value = p.relief.factor;
-  $('lblRH').hidden = p.relief.mode !== 'height';
-  $('lblRF').hidden = p.relief.mode !== 'factor';
+  reliefUI();
   $('base').value = p.relief.base;
   $('smooth').value = String(p.relief.smooth);
   $('wSea').checked = p.water.sea;
@@ -113,7 +114,7 @@ function fromUI() {
   p.width = num('width', 80, 236, 200);
   p.height = num('height', 60, 236, 150);
   p.relief.height = num('reliefHn', 1, 60, 14);
-  p.relief.factor = num('reliefF', 1, 2000, 10);
+  p.relief.factor = num('reliefF', 0.5, 2000, 1);
   p.relief.base = num('base', 1.2, 6, 2);
   p.relief.smooth = +$('smooth').value;
   p.water.sea = $('wSea').checked;
@@ -135,12 +136,42 @@ function changed() {
   fromUI();
   try { localStorage.setItem('topografie.params', JSON.stringify(S.params)); } catch (e) { /* egal */ }
   $('lblHeight').hidden = S.params.shape !== 'rect';
-  $('lblRH').hidden = S.params.relief.mode !== 'height';
-  $('lblRF').hidden = S.params.relief.mode !== 'factor';
+  reliefUI();
   $('lblStreams').hidden = S.params.groundWidth > OSM_MAX_M;
   drawArea(false);
   summaries();
   if (S.built) $('stale').hidden = JSON.stringify(S.built.params) === JSON.stringify(S.params);
+}
+
+/** Schritt Relief: Modus, Schnellwahl, Hinweis (mm je 1.000 m Höhenunterschied) */
+function reliefUI() {
+  const p = S.params, mode = p.relief.mode;
+  segSet('reliefMode', mode);
+  $('lblRF').hidden = mode !== 'factor';
+  $('lblRH').hidden = mode !== 'height';
+  const box = $('factorChips');
+  if (!box.children.length) {
+    for (const f of FACTOR_CHIPS) {
+      const b = document.createElement('button');
+      b.dataset.f = String(f);
+      b.textContent = f === 1 ? 'Real' : `${String(f).replace('.', ',')}×`;
+      b.title = f === 1 ? 'maßstabsgetreu, nicht überhöht' : `${String(f).replace('.', ',')}-fach überhöht`;
+      b.onclick = () => { p.relief.mode = 'factor'; p.relief.factor = f; $('reliefF').value = f; changed(); };
+      box.appendChild(b);
+    }
+  }
+  const f = chosenFactor(p);
+  for (const b of box.children) b.classList.toggle('on', mode === 'factor' && Math.abs(+b.dataset.f - p.relief.factor) < 1e-6);
+  const plan = planGeometry(p);
+  const per1000 = (fx) => fmt(1000 * plan.scale * fx, 1000 * plan.scale * fx < 10 ? 1 : 0);
+  const km = fmt(p.groundWidth / 1000, p.groundWidth < 1e4 ? 1 : 0);
+  if (mode === 'auto') {
+    $('factorInfo').textContent = `Automatisch ${fmtFactor(f)} bei ${km} km Kartenbreite: bis ${AUTO_REAL_KM} km real, darüber wächst der Faktor mit der Breite. Das ergibt etwa ${per1000(f)} mm Relief je 1.000 m Höhenunterschied. Mit „Real“ jederzeit maßstabsgetreu.`;
+  } else if (mode === 'factor') {
+    $('factorInfo').textContent = `${fmtFactor(f)}: etwa ${per1000(f)} mm Relief je 1.000 m Höhenunterschied${Math.abs(f - 1) > 1e-6 ? ` (real wären es ${per1000(1)} mm)` : ''}. Automatisch wäre hier ${fmtFactor(autoFactor(p.groundWidth))}.`;
+  } else {
+    $('factorInfo').textContent = 'Die Überhöhung ergibt sich aus der Reliefhöhe und dem höchsten und tiefsten Punkt im Ausschnitt – sie steht nach dem Erzeugen im Ergebnis.';
+  }
 }
 
 function updateInfo(plan) {
@@ -157,7 +188,7 @@ function summaries() {
   const set = (n, t) => { const el = document.querySelector(`[data-sum="${n}"]`); if (el) el.textContent = t; };
   set(1, `${p.name || 'ohne Name'} · ${fmt(p.groundWidth / 1000, p.groundWidth < 1e4 ? 1 : 0)} km`);
   set(2, `${{ square: 'Quadrat', rect: 'Rechteck', circle: 'Kreis', hex: 'Sechseck' }[p.shape]} ${p.shape === 'rect' ? `${p.width} × ${p.height}` : p.width} mm`);
-  set(3, p.relief.mode === 'height' ? `${fmt(p.relief.height, 1)} mm Relief` : `${fmt(p.relief.factor)}-fach überhöht`);
+  set(3, p.relief.mode === 'height' ? `${fmt(p.relief.height, 1)} mm Relief` : p.relief.mode === 'auto' ? `automatisch, ${fmtFactor(autoFactor(p.groundWidth))}` : fmtFactor(chosenFactor(p)));
   set(4, [p.water.sea && 'Meer', p.water.lakes && 'Seen', p.water.rivers !== 'off' && (p.water.rivers === 'color' ? 'Flüsse' : 'Flüsse eingetieft')].filter(Boolean).join(', ') || 'keine');
   set(5, p.frame.enabled ? [p.text.top, p.text.bottom].filter((s) => s && s.trim()).join(' / ') || 'Rahmen ohne Text' : 'ohne Rahmen');
   set(6, p.filaments.map((f) => f.label).join(', '));
@@ -401,7 +432,7 @@ function showResult() {
   const outerW = p.width, outerH = p.shape === 'rect' ? p.height : p.shape === 'hex' ? p.width * Math.sqrt(3) / 2 : p.width;
   add('Größe', `${fmt(outerW)} × ${fmt(outerH)} × ${fmt(r.height_mm, 1)} mm`);
   add('Maßstab', `1:${fmtInt(m.ratio)}`);
-  add('Überhöhung', `${m.exaggeration < 10 ? fmt(m.exaggeration, 1) : fmtInt(m.exaggeration)}-fach`);
+  add('Überhöhung', `${fmtFactor(m.exaggeration)}${m.reliefMode === 'auto' ? ' (automatisch)' : ''} · Relief ${fmt(m.reliefMM, 1)} mm`);
   add('Gelände', `${fmtInt(m.lo)} bis ${fmtInt(m.hi)} m${m.sea ? ' (Meer = 0 m)' : ''}`);
   add('Gewässer', [m.sea && 'Meer', m.lakes && `${m.lakes} Seen (${m.flatLakes} eben)`, m.rivers && 'Flüsse'].filter(Boolean).join(', ') || 'keine');
   add('Material', `ca. ${fmt(r.material_g)} g${r.tower_g ? ` (davon Turm ${fmt(r.tower_g)} g, Spülen ${fmt(r.purge_g)} g)` : ''}`);
@@ -419,7 +450,7 @@ function showResult() {
   $('credits').textContent = cr.join('\n');
   $('out').hidden = false;
   $('stale').hidden = true;
-  $('reliefInfo').textContent = `Letztes Modell: ${m.exaggeration < 10 ? fmt(m.exaggeration, 1) : fmtInt(m.exaggeration)}-fach überhöht, Gelände ${fmtInt(m.lo)}–${fmtInt(m.hi)} m.`;
+  $('reliefInfo').textContent = `Letztes Modell: ${fmtFactor(m.exaggeration)}, Relief ${fmt(m.reliefMM, 1)} mm, Gelände ${fmtInt(m.lo)}–${fmtInt(m.hi)} m.`;
 }
 
 const safeName = (s) => (String(s || 'Topografie').replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss')
@@ -475,7 +506,8 @@ function wire() {
   $('km').onchange = () => { $('kmRange').value = kmToRange(num('km', 1, 6000, 60)); changed(); drawArea(true); };
   for (const b of $('kmPresets').querySelectorAll('button')) b.onclick = () => { $('km').value = b.dataset.km; $('kmRange').value = kmToRange(+b.dataset.km); changed(); drawArea(true); };
   for (const b of $('shape').querySelectorAll('button')) b.onclick = () => { S.params.shape = b.dataset.v; segSet('shape', b.dataset.v); changed(); drawArea(true); };
-  for (const b of $('reliefMode').querySelectorAll('button')) b.onclick = () => { S.params.relief.mode = b.dataset.v; segSet('reliefMode', b.dataset.v); changed(); };
+  for (const b of $('reliefMode').querySelectorAll('button')) b.onclick = () => { S.params.relief.mode = b.dataset.v; changed(); };
+  $('reliefF').addEventListener('change', () => { S.params.relief.mode = 'factor'; });
   $('reliefH').oninput = () => { $('reliefHn').value = $('reliefH').value; changed(); };
   $('reliefHn').onchange = () => { $('reliefH').value = $('reliefHn').value; changed(); };
   $('textTop').addEventListener('input', () => { $('textTop').dataset.auto = '0'; });

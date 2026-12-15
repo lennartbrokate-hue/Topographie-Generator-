@@ -37,6 +37,7 @@ button.primary:disabled { opacity: .5; cursor: default; }
 button.ghost, .ghost { background: transparent; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chips button { font-size: 12px; padding: 4px 9px; border-radius: 14px; }
+.chips button.on { background: var(--c); color: #fff; border-color: var(--c); }
 .seg { display: flex; margin-top: 4px; }
 .seg button { flex: 1; border-radius: 0; margin-left: -1px; font-size: 13px; padding: 6px 4px; }
 .seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }

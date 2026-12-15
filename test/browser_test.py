@@ -1,6 +1,6 @@
 # Browser-Test ohne Internet: Playwright mit Chrome, alle externen Dienste nachgebildet
 # (CDN aus node_modules, Höhenkacheln künstlich, Overpass und Natural Earth aus Testdaten).
-# Aufruf: python3 test/browser_test.py [szenario]   (szenario: gebirge | europa | kreis)
+# Aufruf: python3 test/browser_test.py [szenario]   (szenario: gebirge | real | europa | kreis)
 import io, json, math, os, re, sys, threading, time, http.server, socketserver, functools
 import numpy as np
 from PIL import Image
@@ -119,6 +119,12 @@ def main():
             page.fill('#q', 'Harz'); page.click('#btnSearch')
             page.wait_for_selector('#results li'); page.click('#results li')
             page.fill('#km', '60'); page.dispatch_event('#km', 'change')
+            page.click('#st3 summary')
+        elif SZ == 'real':
+            page.fill('#q', 'Harz'); page.click('#btnSearch')
+            page.wait_for_selector('#results li'); page.click('#results li')
+            page.fill('#km', '60'); page.dispatch_event('#km', 'change')
+            page.click('#st3 summary'); page.click('#factorChips button[data-f="1"]')
         elif SZ == 'europa':
             page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 50.5, lon: 12.0 }; }""")
             page.click('#kmPresets button[data-km="4000"]')

@@ -52,14 +52,17 @@
   </details>
 
   <details id="st3"><summary><b>3</b> Relief <small data-sum="3"></small></summary>
-    <div class="seg" id="reliefMode"><button data-v="height">Reliefhöhe vorgeben</button><button data-v="factor">Überhöhung vorgeben</button></div>
+    <label>Überhöhung</label>
+    <div class="seg" id="reliefMode"><button data-v="auto">Automatisch</button><button data-v="factor">Faktor</button><button data-v="height">Reliefhöhe</button></div>
+    <div class="chips" id="factorChips"></div>
+    <label id="lblRF">Eigener Faktor<span class="row"><input id="reliefF" type="number" min="0.5" max="2000" step="any" class="num"><span class="unit">-fach</span></span></label>
     <label id="lblRH">Reliefhöhe (tiefster bis höchster Punkt)<span class="row"><input id="reliefH" type="range" min="2" max="40" step="0.5"><input id="reliefHn" type="number" min="1" max="60" step="0.5" class="num"><span class="unit">mm</span></span></label>
-    <label id="lblRF">Überhöhung<span class="row"><input id="reliefF" type="number" min="1" max="2000" step="any" class="num"><span class="unit">-fach</span></span></label>
+    <p class="hint" id="factorInfo"></p>
     <div class="row">
       <label>Sockel <span class="row"><input id="base" type="number" min="1.2" max="6" step="0.2" class="num"><span class="unit">mm</span></span></label>
       <label>Glättung <select id="smooth"><option value="0">aus</option><option value="1">leicht</option><option value="2">stark</option></select></label>
     </div>
-    <p class="hint" id="reliefInfo">Die Überhöhung ergibt sich aus der Reliefhöhe und dem Gelände im Ausschnitt.</p>
+    <p class="hint" id="reliefInfo"></p>
   </details>
 
   <details id="st4"><summary><b>4</b> Gewässer <small data-sum="4"></small></summary>

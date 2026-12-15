@@ -5,7 +5,7 @@
 // von Europa weichen Maßstab und Winkel am Rand nur wenige Prozent ab (Web-Mercator: über 50 %).
 // Modellkoordinaten in mm, (0, 0) = Kartenmitte, y zeigt nach Norden.
 
-export const VERSION = '1.0';
+export const VERSION = '1.1';
 export const R_EARTH = 6371008.8;
 const D2R = Math.PI / 180;
 const SQ3 = Math.sqrt(3);
@@ -41,6 +41,44 @@ export function makeProjection(lat0, lon0, scale) {
       return this.fromM(u / scale, v / scale);
     },
   };
+}
+
+/** Überhöhung: Auswahlstufen und automatischer Faktor nach Kartenbreite. */
+export const FACTOR_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200];
+export const FACTOR_CHIPS = [1, 1.5, 2, 3, 5, 10, 20, 50, 100];
+export const AUTO_REAL_KM = 35; // bis zu dieser Kartenbreite maßstabsgetreu (real)
+export const AUTO_EXP = 0.9;
+
+/** nächstgelegene „runde“ Stufe (logarithmisch), damit Karten einer Serie gleiche Faktoren haben */
+export function niceFactor(f) {
+  if (!(f > 0)) return 1;
+  let best = FACTOR_STEPS[0];
+  for (const s of FACTOR_STEPS) if (Math.abs(Math.log(s / f)) < Math.abs(Math.log(best / f))) best = s;
+  return f > FACTOR_STEPS[FACTOR_STEPS.length - 1] ? Math.round(f) : best;
+}
+
+/**
+ * Automatische Überhöhung: bis 35 km Kartenbreite real (1-fach), darüber mit (km / 35)^0,9.
+ * Damit hängt die Reliefhöhe fast nur noch vom Höhenunterschied ab (bei 200 mm etwa 4–5 mm
+ * je 1.000 m): Harz 60 km 1,5-fach, Alpen 300 km 6-fach, Deutschland 900 km 20-fach, Europa 80-fach.
+ */
+export function autoFactor(groundWidth) {
+  const km = groundWidth / 1000;
+  if (km <= AUTO_REAL_KM) return 1;
+  return niceFactor((km / AUTO_REAL_KM) ** AUTO_EXP);
+}
+
+/** Überhöhung, die für die Einstellungen gilt (null = aus Reliefhöhe, erst nach dem Laden bekannt) */
+export function chosenFactor(p) {
+  if (p.relief.mode === 'auto') return autoFactor(p.groundWidth);
+  if (p.relief.mode === 'factor') return Math.max(0.5, +p.relief.factor || 1);
+  return null;
+}
+
+export function fmtFactor(f) {
+  if (Math.abs(f - 1) < 1e-6) return 'real (1-fach)';
+  const s = f < 10 ? String(Math.round(f * 10) / 10).replace('.', ',') : String(Math.round(f));
+  return `${s}-fach`;
 }
 
 /** Maße: Innenbreite (Gelände) nach Abzug des Rahmens. Sechseck mit waagerechten Kanten oben und unten. */
@@ -84,7 +122,7 @@ export const DEFAULTS = {
   shape: 'square',
   width: 200,
   height: 150,
-  relief: { mode: 'height', height: 14, factor: 10, base: 2.0, smooth: 1 },
+  relief: { mode: 'auto', height: 14, factor: 1, base: 2.0, smooth: 1 },
   water: { sea: true, lakes: true, rivers: 'color', riverWidth: 1.0, streams: false },
   frame: { enabled: true, width: 12, height: 4.0 },
   text: { top: 'HARZ', bottom: '', font: 'fira-xb', cap: 0 },
