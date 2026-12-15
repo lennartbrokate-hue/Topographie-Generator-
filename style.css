@@ -8,7 +8,7 @@ header h1 { font-size: 18px; margin: 0; color: var(--c); }
 header h1 span { font-weight: 400; color: var(--mut); font-size: 13px; }
 nav { display: flex; gap: 8px; flex-wrap: wrap; }
 main { flex: 1; display: flex; min-height: 0; }
-aside { width: 390px; flex: none; overflow-y: auto; padding: 10px 12px 40px; background: #fff; border-right: 1px solid var(--bd); }
+aside { width: 390px; flex: none; overflow-y: auto; padding: 10px 12px 0; background: #fff; border-right: 1px solid var(--bd); }
 #view { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; }
 #map, #three { flex: 1; min-height: 300px; }
 #three canvas { display: block; width: 100%; height: 100%; }
@@ -30,6 +30,7 @@ input[type=range] { flex: 1; min-width: 80px; }
 .row { display: flex; gap: 8px; align-items: center; }
 .row > label { flex: 1; }
 .unit { font-size: 13px; color: var(--mut); }
+.unit.wide { min-width: 9.5em; }
 button, .btnlike { font: inherit; font-size: 14px; padding: 6px 12px; border: 1px solid var(--bd); border-radius: 6px; background: #fff; cursor: pointer; color: var(--tx); text-decoration: none; display: inline-block; }
 button:hover, .btnlike:hover { border-color: var(--c); }
 button.primary { background: var(--c); border-color: var(--c); color: #fff; font-weight: 600; }
@@ -51,12 +52,15 @@ table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px
 td { padding: 3px 4px 3px 0; }
 td input[type=color] { width: 34px; height: 28px; padding: 0; border: 1px solid var(--bd); border-radius: 4px; }
 td select, td input[type=text] { padding: 4px 6px; font-size: 13px; }
-#actions { display: flex; gap: 8px; margin: 12px 0 6px; }
+#actions { position: sticky; bottom: 0; z-index: 400; background: #fff; margin: 12px -12px 6px; padding: 8px 12px; border-top: 1px solid var(--bd); }
+#actions .btns { display: flex; gap: 8px; }
 #actions .primary { flex: 1; padding: 10px; font-size: 15px; }
+.mobile, .short { display: none; }
 #busy { font-size: 13px; color: var(--mut); }
 .bar { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; margin: 6px 0 4px; }
 .bar i { display: block; height: 100%; width: 0; background: var(--c); transition: width .2s; }
 .err { background: #fdecea; color: #8a1c13; border-radius: 6px; padding: 8px 10px; font-size: 13px; margin-top: 8px; white-space: pre-wrap; }
+#out { padding-bottom: 30px; }
 #out h2 { font-size: 15px; margin: 14px 0 6px; }
 #stats { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 13px; margin: 0; }
 #stats dt { color: var(--mut); }
@@ -65,5 +69,54 @@ td select, td input[type=text] { padding: 4px 6px; font-size: 13px; }
 #warns li { margin: 4px 0; }
 .dl { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .credits { font-size: 12px; color: var(--mut); white-space: pre-wrap; user-select: all; }
+.landTip { font-size: 12px; }
+.mkIcon { font-size: 26px; line-height: 26px; text-align: center; color: #C12E1F; text-shadow: 0 0 3px #fff, 0 0 3px #fff; cursor: grab; }
 .areaLabel { background: rgba(255,255,255,.85); border: 0; box-shadow: none; font-size: 12px; color: var(--c); font-weight: 600; }
-@media (max-width: 760px) { main { flex-direction: column-reverse; } aside { width: auto; border-right: 0; } #map, #three { min-height: 45vh; } }
+/* Handy und schmale Fenster: Ansicht oben (bleibt stehen), Einstellungen darunter, Knopf unten */
+@media (max-width: 760px) {
+  html, body { height: auto; }
+  body { display: block; }
+  header { padding: 6px 10px; }
+  header h1 { font-size: 16px; }
+  nav .long { display: none; }
+  nav .short { display: inline; }
+  nav .btnlike, nav button { padding: 6px 10px; min-height: 36px; font-size: 14px; }
+  main { display: flex; flex-direction: column; }
+  #view { order: -1; flex: none; position: sticky; top: 0; z-index: 500; height: 42vh; height: 42svh; background: #fff; border-bottom: 1px solid var(--bd); box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+  #view.big { height: 72vh; height: 72svh; }
+  #map, #three { min-height: 0; height: 100%; }
+  .tabs { top: 8px; right: 8px; }
+  .tabs button { min-height: 38px; padding: 6px 12px; }
+  .mobile { display: inline-block; }
+  .tabs button.mobile { display: block; font-size: 18px; padding: 4px 12px; }
+  aside { width: auto; border-right: 0; overflow: visible; padding: 10px 10px 0; }
+  details { scroll-margin-top: calc(42svh + 8px); }
+  #out { scroll-margin-top: calc(42svh + 8px); padding-bottom: 24px; }
+  summary { padding: 13px 0; font-size: 16px; }
+  summary b { width: 26px; height: 26px; font-size: 13px; }
+  summary small { font-size: 13px; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  label { font-size: 14px; }
+  label.check { min-height: 40px; font-size: 15px; }
+  label.check input { width: 22px; height: 22px; flex: none; }
+  input[type=text], input[type=search], input[type=number], select { font-size: 16px; padding: 9px 10px; }
+  input.num { width: 92px; }
+  input[type=range] { height: 34px; }
+  button, .btnlike { min-height: 42px; font-size: 15px; }
+  .chips { gap: 8px; }
+  .chips button, .chips .btnlike { min-height: 38px; font-size: 14px; padding: 6px 12px; border-radius: 19px; }
+  .seg button { min-height: 44px; font-size: 14px; }
+  .hint { font-size: 13px; }
+  .row { flex-wrap: wrap; }
+  .row.search { flex-wrap: nowrap; }
+  .row.search input { flex: 1; min-width: 0; }
+  .row > label { min-width: 140px; }
+  #results { max-height: 40vh; }
+  #results li { padding: 11px 8px; font-size: 15px; }
+  #fils td:nth-child(3) input { min-width: 0; }
+  #fils select { max-width: 112px; }
+  td input[type=color] { width: 44px; height: 40px; }
+  #actions { margin: 10px -10px 0; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); box-shadow: 0 -2px 8px rgba(0,0,0,.08); }
+  #actions .primary { padding: 12px; font-size: 16px; }
+  #stats { font-size: 14px; }
+  .dl button { min-height: 48px; }
+}

@@ -2,7 +2,8 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f6b4f">
 <title>Topografie-Generator</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 26 L11 10 L16 18 L21 8 L30 26 Z' fill='%233F7D58'/%3E%3Cpath d='M21 8 L24.5 15 L22 14 L20 16 L18 13 Z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
@@ -19,15 +20,15 @@
 <header>
   <h1>Topografie-Generator <span id="ver"></span></h1>
   <nav>
-    <button id="btnSave" class="ghost" title="Einstellungen als Datei speichern">Einstellungen speichern</button>
-    <label class="ghost btnlike" title="Gespeicherte Einstellungen laden">Einstellungen laden<input id="fileLoad" type="file" accept=".json,application/json" hidden></label>
+    <button id="btnSave" class="ghost" title="Einstellungen als Datei speichern"><span class="long">Einstellungen speichern</span><span class="short">Speichern</span></button>
+    <label class="ghost btnlike" title="Gespeicherte Einstellungen laden"><span class="long">Einstellungen laden</span><span class="short">Laden</span><input id="fileLoad" type="file" accept=".json,application/json" hidden></label>
     <a class="ghost btnlike" href="https://github.com/lennartbrokate-hue/Topographie-Generator-#readme" target="_blank" rel="noopener">Anleitung</a>
   </nav>
 </header>
 <main>
 <aside id="side">
   <details open id="st1"><summary><b>1</b> Gebiet <small data-sum="1"></small></summary>
-    <div class="row"><input id="q" type="search" placeholder="Ort, Gebirge, Land oder „54.09, 12.14“"><button id="btnSearch">Suchen</button></div>
+    <div class="row search"><input id="q" type="search" placeholder="Ort, Gebirge, Land oder „54.09, 12.14“"><button id="btnSearch">Suchen</button></div>
     <ul id="results"></ul>
     <label>Name (Rückseite, Dateiname)<input id="name" type="text" maxlength="40"></label>
     <label>Breite des Geländes in der Natur
@@ -38,6 +39,9 @@
     </div>
     <p class="hint" id="areaInfo"></p>
     <p class="hint">Karte verschieben = Ausschnitt verschieben. Der Ausschnitt bleibt immer in der Kartenmitte.</p>
+    <label>Inseln und fremde Küsten</label>
+    <div class="chips"><button id="btnLand">Landmassen zeigen</button><button id="btnLandMid">Nur Landmasse in der Mitte</button><button id="btnLandAll" hidden>Alle wieder einblenden</button></div>
+    <p class="hint" id="landInfo">Zeigt die Landmassen auf der Karte. Antippen blendet eine Landmasse aus – sie wird zu Meer. Nochmal antippen holt sie zurück.</p>
   </details>
 
   <details id="st2"><summary><b>2</b> Form und Größe <small data-sum="2"></small></summary>
@@ -49,6 +53,8 @@
       <label id="lblHeight">Höhe <span class="row"><input id="height" type="number" min="60" max="236" step="1" class="num"><span class="unit">mm</span></span></label>
     </div>
     <p class="hint">P1S: bis etwa 210 mm mit Reinigungsturm (mehrfarbig), einfarbig bis etwa 236 mm.</p>
+    <label>Detailgrad <select id="detail"><option value="auto">automatisch</option><option value="high">hoch (520 Punkte je Breite)</option><option value="mid">mittel (400 Punkte, schneller)</option><option value="low">niedrig (300 Punkte, für schwache Geräte)</option></select></label>
+    <p class="hint" id="detailInfo"></p>
   </details>
 
   <details id="st3"><summary><b>3</b> Relief <small data-sum="3"></small></summary>
@@ -62,8 +68,13 @@
       <label>Sockel <span class="row"><input id="base" type="number" min="1.2" max="6" step="0.2" class="num"><span class="unit">mm</span></span></label>
       <label>Glättung <select id="smooth"><option value="0">aus</option><option value="1">leicht</option><option value="2">stark</option></select></label>
     </div>
-    <label class="check"><input id="slopeOn" type="checkbox"> Steile Hänge in eigener Farbe (z. B. grau wie Fels)</label>
-    <label id="lblSlope">Anteil steiles Gelände <span class="row"><input id="slopeShare" type="range" min="5" max="60" step="1"><span class="unit" id="slopeShareV"></span></span></label>
+    <label class="check"><input id="zonesOn" type="checkbox"> Höhenstufen: Gelände ab einer Höhe in anderer Farbe</label>
+    <div id="zoneBox">
+      <div class="seg" id="zoneLevels"><button data-v="1">Eine Grenze</button><button data-v="2">Zwei Grenzen</button></div>
+      <label>Grenze 1 <span class="row"><input id="zoneT1" type="range" min="2" max="98" step="1"><span class="unit wide" id="zoneT1V"></span></span></label>
+      <label id="lblZ2">Grenze 2 <span class="row"><input id="zoneT2" type="range" min="2" max="98" step="1"><span class="unit wide" id="zoneT2V"></span></span></label>
+      <p class="hint" id="zoneInfo"></p>
+    </div>
     <label class="check"><input id="official" type="checkbox"> Amtliche Höhendaten (Laserscan) bei Ausschnitten bis 25 km</label>
     <p class="hint" id="officialInfo"></p>
     <p class="hint" id="reliefInfo"></p>
@@ -97,7 +108,22 @@
     <p class="hint">Farbig und erhaben kosten am Hang einen Farbwechsel je Schicht; eingetieft und erhaben in Landfarbe keinen.</p>
   </details>
 
-  <details id="st5"><summary><b>6</b> Rahmen und Schrift <small data-sum="5"></small></summary>
+  <details id="stP"><summary><b>6</b> Gipfel, Orte, Markierung <small data-sum="8"></small></summary>
+    <label class="check"><input id="pkOn" type="checkbox"> Gipfel ▲</label>
+    <div class="row" id="pkRow"><label>Anzahl <input id="pkCount" type="number" min="1" max="15" step="1" class="num"></label><label class="check"><input id="pkNames" type="checkbox"> mit Name und Höhe</label></div>
+    <label class="check"><input id="plOn" type="checkbox"> Orte ●</label>
+    <div class="row" id="plRow"><label>Anzahl <input id="plCount" type="number" min="1" max="15" step="1" class="num"></label><label class="check"><input id="plNames" type="checkbox"> mit Name</label></div>
+    <p class="hint" id="poiInfo"></p>
+    <label class="check"><input id="mkOn" type="checkbox"> Markierung, z. B. Wohnort oder Lieblingsplatz</label>
+    <div id="mkBox">
+      <div class="seg" id="mkShape"><button data-v="heart">Herz</button><button data-v="star">Stern</button><button data-v="pin">Pin</button><button data-v="dot">Punkt</button></div>
+      <label>Größe <span class="row"><input id="mkSize" type="range" min="5" max="25" step="1"><span class="unit wide" id="mkSizeV"></span></span></label>
+      <div class="chips"><button id="mkCenter">In die Kartenmitte setzen</button></div>
+      <p class="hint">Die Markierung auf der Karte an die gewünschte Stelle ziehen.</p>
+    </div>
+  </details>
+
+  <details id="st5"><summary><b>7</b> Rahmen und Schrift <small data-sum="5"></small></summary>
     <label class="check"><input id="frameOn" type="checkbox"> Rahmen</label>
     <div class="row">
       <label>Breite <span class="row"><input id="frameW" type="number" min="6" max="24" step="0.5" class="num"><span class="unit">mm</span></span></label>
@@ -115,19 +141,22 @@
     <label>Eigene Zeile auf der Rückseite<input id="backCustom" type="text" maxlength="60" placeholder="z. B. Name und Kurzanschrift (Herstellerangabe)"></label>
   </details>
 
-  <details id="st6"><summary><b>7</b> Farben <small data-sum="6"></small></summary>
+  <details id="st6"><summary><b>8</b> Farben <small data-sum="6"></small></summary>
     <label>Vorlage <select id="preset"></select></label>
     <table id="fils"></table>
     <div class="chips"><button id="btnAddFil">Filament hinzufügen</button></div>
     <table id="slots"></table>
-    <p class="hint">Eigene Farben kosten Farbwechsel: Meer und Seen wenige, Flüsse, steile Hänge und eine farbige Strecke am Hang einen je Schicht. Gleiche Farbe wie das Gelände = keine Wechsel.</p>
+    <p class="hint">Eigene Farben kosten Farbwechsel: Meer, Seen und Höhenstufen wenige, Flüsse, Gipfel und Orte und eine farbige Strecke am Hang einen je Schicht. Gleiche Farbe wie das Gelände = keine Wechsel.</p>
   </details>
 
   <div id="actions">
-    <button id="btnBuild" class="primary">Modell erzeugen</button>
-    <button id="btnCancel" class="ghost" hidden>Abbrechen</button>
+    <div class="btns">
+      <button id="btnBuild" class="primary">Modell erzeugen</button>
+      <button id="btnCancel" class="ghost" hidden>Abbrechen</button>
+      <button id="btnToOut" class="ghost mobile" hidden>Ergebnis ↓</button>
+    </div>
+    <div id="busy" hidden><div class="bar"><i></i></div><span id="busyText"></span></div>
   </div>
-  <div id="busy" hidden><div class="bar"><i></i></div><span id="busyText"></span></div>
   <div id="err" class="err" hidden></div>
   <section id="out" hidden>
     <h2>Ergebnis</h2>
@@ -143,7 +172,7 @@
   </section>
 </aside>
 <section id="view">
-  <div class="tabs"><button data-tab="map" class="on">Karte</button><button data-tab="3d">3D-Vorschau</button></div>
+  <div class="tabs"><button data-tab="map" class="on">Karte</button><button data-tab="3d">3D-Vorschau</button><button id="btnBig" class="mobile" title="Ansicht größer oder kleiner" aria-label="Ansicht größer oder kleiner">⤢</button></div>
   <div id="map"></div>
   <div id="three" hidden></div>
 </section>

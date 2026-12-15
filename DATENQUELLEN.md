@@ -52,6 +52,12 @@ Abruf über Overpass (overpass-api.de, kumi.systems, mail.ru): Seen und Stauseen
 
 Küsten (Land), Seen und Flüsse aus https://www.naturalearthdata.com, Version 5.1.2 (GeoJSON aus github.com/nvkelso/natural-earth-vector, über jsDelivr). Bis 900 km Kartenbreite 1:10 Mio. (in Europa mit den ergänzenden Europa-Dateien), darüber 1:50 Mio. Gemeinfrei, kein Vermerk nötig; der Generator nennt die Quelle trotzdem.
 
+## Gipfel und Orte (seit Version 3.0)
+
+- **OpenStreetMap (ODbL)** über Overpass: Gipfel (`natural=peak`/`volcano` mit Namen, Höhe aus `ele`, sonst aus dem Geländemodell) bis 120 km Kartenbreite; Städte und Kleinstädte (`place=city`/`town`, bis 25 km auch `village`, Größe aus `population`) bis 250 km. Gleicher Vermerk wie bei den Gewässern; stammen die Gewässer aus Natural Earth, setzt der Generator „Gipfel und Orte © OpenStreetMap-Mitwirkende (ODbL)“ zusätzlich auf die Rückseite und in die Quellenangabe.
+- **Natural Earth (gemeinfrei)** darüber: `ne_10m_geography_regions_elevation_points` (Berge mit deutschem Namen und Höhe) und `ne_50m_populated_places` (Orte mit deutschem Namen und Einwohnerzahl), Version 5.1.2 über jsDelivr.
+- Namen sind Fakten, keine geschützten Werke; trotzdem nur die Namen und Lagen übernehmen, keine fremden Kartenbilder.
+
 ## Suche und Hintergrundkarte
 
 - Ortssuche: Nominatim (OpenStreetMap), ersatzweise Photon (komoot). Nur Suche, keine Daten im Modell.

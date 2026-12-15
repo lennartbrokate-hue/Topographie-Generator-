@@ -1,6 +1,6 @@
-// halter.js – Schlüssellöcher und Standfüße.
+// halter.js – Schlüssellöcher, Standfüße und Markierungen (Herz, Stern, Punkt, Pin).
 // Übernommen aus dem Generator 3D-Shop (Stadtkarte, shapes.js, Stand 12.12.2026), unverändert
-// bis auf die Auswahl: ohne Kartenformen, Markierungen und Kreis-Ständer.
+// bis auf die Auswahl: ohne Kartenformen und Kreis-Ständer.
 import { poly2, rect2, circle2, union2, diff2, offset2, translate2, rotate2, wasm, track, clean2 } from './geo.js';
 
 
@@ -59,4 +59,39 @@ export function footProfile({ slotW, tilt = 12, depth = FOOT.depth, front = dept
   // winzige Reststücke aus den Schnitten entfernen
   const prof = clean2(diff2(body, slot), 0.05);
   return { prof, slotBase: [xs, ys], axis: u, across: n };
+}
+
+/** Markierungsform mit Breite `size`, Mittelpunkt (bzw. Spitze beim Pin) im Ursprung. */
+export function markerShape(kind, size) {
+  if (kind === 'star') {
+    const pts = [];
+    const ro = size / 2, ri = ro * 0.46;
+    for (let i = 0; i < 10; i++) {
+      const a = Math.PI / 2 + (i * Math.PI) / 5;
+      const r = i % 2 ? ri : ro;
+      pts.push([r * Math.cos(a), r * Math.sin(a)]);
+    }
+    return poly2([pts]);
+  }
+  if (kind === 'dot') return circle2(size / 2, 64);
+  if (kind === 'pin') {
+    const r = size / 2;
+    const head = circle2(r, 64, 0, r * 1.9);
+    const tip = circle2(0.25, 12, 0, 0.25);
+    const body = track(wasm().CrossSection.hull([head, tip]));
+    return diff2(body, circle2(r * 0.42, 48, 0, r * 1.9));
+  }
+  // Herz (klassische Parameterkurve), Mittelpunkt = Mitte des Umrechtecks
+  const pts = [];
+  const n = 96;
+  for (let i = 0; i < n; i++) {
+    const t = (2 * Math.PI * i) / n;
+    const x = 16 * Math.sin(t) ** 3;
+    const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+    pts.push([x, y]);
+  }
+  const k = size / 32;
+  const ys = pts.map((p) => p[1]);
+  const cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+  return poly2([pts.map(([x, y]) => [x * k, (y - cy) * k])]);
 }

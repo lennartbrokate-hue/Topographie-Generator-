@@ -20,16 +20,19 @@ for (const [id, f] of [['fira-xb', 'fira-sans-latin-800-normal.woff'], ['fira-b'
 }
 
 const center = { lat: 51.78, lon: 10.62 };
-// Zusätze über Umgebungsvariablen: SLOPE=1, GPX=color|raise|carve, KEY=1, FEET=1
+// Zusätze über Umgebungsvariablen: ZONES=1|2, GPX=color|raise|carve, KEY=1, FEET=1,
+// MARK=heart|star|pin|dot, POI=1, DROP=1 (Insel ausblenden), KEEP=1 (nur Festland), ANALYSE=1
 const env = process.env;
 const params = {
   name: 'Testgebirge', center, groundWidth: km * 1000, shape, width: 200, height: 150, text: { top: 'TESTGEBIRGE', bottom: 'Brocken 1141 m' }, water: { rivers },
-  slope: { enabled: !!env.SLOPE, share: 30 },
+  zones: { enabled: !!env.ZONES, levels: +(env.ZONES || 1), t1: 20, t2: 60 },
+  mark: { enabled: !!env.MARK, shape: env.MARK || 'heart', size: 10, lat: center.lat - 0.02, lon: center.lon + 0.05 },
+  poi: { peaks: !!env.POI, peakNames: true, peakCount: 5, places: !!env.POI, placeNames: true, placeCount: 6 },
   gpx: { enabled: !!env.GPX, style: env.GPX || 'color', width: 1.2, markers: true, name: 'Testrunde', date: '', backStats: { dist: true, elev: true, time: true, date: true } },
   mount: { keyholes: !!env.KEY, feet: !!env.FEET },
   frame: { enabled: true, width: +(env.FW || 12), height: 4 },
   filaments: [{ color: '#FFFFFF', label: 'Weiß' }, { color: '#0086D6', label: 'Cyan' }, { color: '#8E9089', label: 'Grau' }, { color: '#C12E1F', label: 'Rot' }],
-  slots: { land: 1, water: 2, frame: 1, text: 2, rock: 3, track: 4 },
+  slots: { land: 1, water: 2, frame: 1, text: 2, zone1: 3, zone2: 1, track: 4, mark: 4, poi: 3 },
 };
 const plan = planGeometry(params);
 const [s, w, n, e] = plan.bbox;
@@ -62,6 +65,22 @@ const lake = [];
 for (let k = 0; k < 40; k++) { const a = 2 * Math.PI * k / 40; lake.push([center.lon + dlon(0.2) + dlon(0.05) * Math.cos(a), center.lat + dlat(0.1) + dlat(0.03) * Math.sin(a)]); }
 const river = [];
 for (let k = 0; k <= 60; k++) { const t = k / 60; river.push([center.lon + dlon(-0.45 + 0.9 * t), center.lat + dlat(-0.35 + 0.6 * t) + dlat(0.04) * Math.sin(t * 12)]); }
+// Insel im Meer (geschlossene Küstenlinie, Land links = gegen den Uhrzeigersinn)
+const islandAt = { lat: center.lat + dlat(0.4), lon: center.lon + dlon(0.25) };
+const isle = [];
+for (let k = 0; k <= 32; k++) { const a = (2 * Math.PI * k) / 32; isle.push([islandAt.lon + dlon(0.06) * Math.cos(a), islandAt.lat + dlat(0.05) * Math.sin(a)]); }
+coast.push({ nodes: null, pts: isle });
+for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+  const lat = latOf(py0 + j + 0.5), lon = lonOf(px0 + i + 0.5);
+  const d = ((lon - islandAt.lon) / dlon(0.06)) ** 2 + ((lat - islandAt.lat) / dlat(0.05)) ** 2;
+  if (d < 1.3) data[j * W + i] = 300 * Math.max(0, 1 - d);
+}
+if (env.DROP) params.land = { drop: [islandAt], keepOnly: null, keep: [] };
+if (env.KEEP) params.land = { drop: [], keepOnly: { lat: center.lat - dlat(0.1), lon: center.lon }, keep: [] };
+const pt = (u, v) => ({ lat: center.lat + dlat(v), lon: center.lon + dlon(u) });
+const pois = { source: 'osm',
+  peaks: [{ ...pt(-0.1, -0.05), name: 'Testberg', ele: NaN }, { ...pt(0.25, -0.2), name: 'Nebengipfel', ele: 600 }, { ...pt(-0.12, -0.04), name: 'Vorgipfel', ele: 1000 }],
+  places: [{ ...pt(0.1, 0.0), name: 'Teststadt', pop: 50000 }, { ...pt(-0.3, 0.12), name: 'Dorf', pop: 2000 }, { ...pt(0.47, -0.4), name: 'Randort', pop: 9000 }] };
 const water = { source: 'osm', sea: { coast }, lakes: [{ rings: [lake], river: false, name: 'Testsee' }], rivers: [{ pts: river, w: 1 }] };
 
 // Testrunde: Schleife um den Berg, 2 h, mit Höhen aus dem künstlichen Gelände
@@ -74,14 +93,19 @@ for (let k = 0; k <= 240; k++) {
 const track = { name: 'Testrunde', segments: [trk], hasEle: false, hasTime: true, start: t00 };
 
 const t0 = Date.now();
-const res = buildModel(params, dem, water, (step, f) => process.stdout.write(`  ${Math.round(f * 100)} % ${step} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`), env.GPX ? track : null);
+if (env.ANALYSE) {
+  const an = buildModel(params, null, water, () => {}, null, { analyse: true });
+  console.log('Landmassen', an.total, 'ausgeblendet', an.dropped, 'Mitte', an.centerComp, an.comps.map((cp) => `${cp.id}: ${cp.area.toFixed(0)} mm², ${cp.rings.length} Ringe, ${cp.rings.reduce((a, r) => a + r.length, 0)} Punkte${cp.dropped ? ' (aus)' : ''}`).join(' | '), ((Date.now() - t0) / 1000).toFixed(1), 's');
+  process.exit(0);
+}
+const res = buildModel(params, dem, water, (step, f) => process.stdout.write(`  ${Math.round(f * 100)} % ${step} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`), env.GPX ? track : null, { pois: env.POI ? pois : null });
 console.log('Bau', ((Date.now() - t0) / 1000).toFixed(1), 's');
 console.log('Teile', res.parts.map((q) => `${q.name}: ${q.arrays.indices.length / 3} Dreiecke, F${q.slot}`).join(' | '));
 console.log('Meta', JSON.stringify({ ...res.meta, exaggeration: Math.round(res.meta.exaggeration) }));
 console.log('Wechsel', res.swaps.swaps, 'Turm', res.tower && [res.tower.width, res.tower.depth], 'Pos', res.place, res.towerPos);
 console.log('Hinweise', res.warnings);
 if (env.BODIES) for (const q of res.parts) { const cs = q.mesh.decompose(); console.log('Körper', q.name, cs.map((m) => { const b = m.boundingBox(); return `${m.volume().toFixed(2)} @ ${b.min.map((v) => v.toFixed(1))}..${b.max.map((v) => v.toFixed(1))}`; }).slice(0, 4).join(' | ')); }
-console.log('Zusatz', JSON.stringify({ slope: res.meta.slope, gpx: res.meta.gpx, keyholes: res.meta.keyholes, frameZ: res.meta.frameZ, feet: res.meta.feet }));
+console.log('Zusatz', JSON.stringify({ zones: res.meta.zones, land: res.meta.land, mark: res.meta.mark, poi: res.meta.poi, gpx: res.meta.gpx, keyholes: res.meta.keyholes, frameZ: res.meta.frameZ, feet: res.meta.feet }));
 const rep = makeReport(res);
 console.log('Bericht', JSON.stringify({ g: rep.material_g, h: (rep.time_s / 3600).toFixed(2), issues: rep.issues, parts: rep.parts }));
 const t1 = Date.now();

@@ -16,7 +16,7 @@ import { coastWater } from './lib/coast.js';
 import { makeSampler } from './lib/amtlich.js';
 import { swapEstimate, towerEstimate, flushMatrix, BED, EXCLUDE } from './lib/checks.js';
 import { planGeometry, fmtCoord, fmtInt, VERSION, chosenFactor, fmtFactor } from './proj.js';
-import { KEYHOLE, keyholeProfile, footProfile, FOOT } from './lib/halter.js';
+import { KEYHOLE, keyholeProfile, footProfile, FOOT, markerShape } from './lib/halter.js';
 import { trackStats, statLines } from './gpx.js';
 
 export { VERSION };
@@ -26,7 +26,8 @@ const DW = 0.4; // Wasserflächen liegen so viel tiefer als das Land daneben (mm
 const TW = 0.6; // Dicke der farbigen Wasserschicht (mm)
 const TEXT_T = 0.6; // Schrift auf dem Rahmen (mm)
 const BACK_T = 0.6; // Rückseitenschrift eingeprägt (mm)
-const RIB = 0.6; // GPX-Strecke erhaben bzw. eingetieft (mm)
+const RIB = 0.6; // GPX-Strecke, Gipfel und Orte erhaben bzw. Strecke eingetieft (mm)
+const MARK_H = 1.0; // Markierung erhaben (mm)
 const KEY_MIN_FRAME = 7.0; // Rahmenhöhe für Schlüssellöcher (Kanal 4,8 mm + 1,6 mm Decke + Rand)
 const D2R = Math.PI / 180;
 
@@ -413,6 +414,77 @@ function findKeyholes(O, I, shape, dims, fw) {
   return res.length === 2 ? res : [];
 }
 
+/**
+ * Gipfel und Orte auswählen und setzen: höchste Gipfel bzw. größte Orte mit Mindestabstand,
+ * Zeichen (▲ Gipfel, ● Ort) und Namen rechts, links, oben oder unten – ohne Überlappung.
+ * pois = { source, peaks: [{ lat, lon, name, ele }], places: [{ lat, lon, name, pop }] }
+ */
+function placePois(p, pois, proj, innerCS, markCS, sample, warnings, landAt) {
+  const opt = p.poi;
+  const safe = G.offset2(innerCS, -1.2, 'Round', 32);
+  const sb = G.bounds2(safe);
+  const inBox = (x, y) => x > sb[0] && x < sb[2] && y > sb[1] && y < sb[3];
+  const avoid = [];
+  if (!markCS.isEmpty()) { const b = G.bounds2(markCS); avoid.push([b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1]); }
+  const hitsAny = (b) => avoid.some((a) => b[0] < a[2] + 0.8 && a[0] < b[2] + 0.8 && b[1] < a[3] + 0.8 && a[1] < b[3] + 0.8);
+  const pick = (list, key, count, minD, others) => {
+    const out = [];
+    for (const it of list.sort((a, b) => b[key] - a[key])) {
+      if (out.length >= count) break;
+      const [x, y] = it.xy;
+      if (!inBox(x, y) || !landAt(x, y)) continue; // nicht im Meer bzw. auf ausgeblendetem Land
+      if (out.concat(others).some((o) => Math.hypot(o.xy[0] - x, o.xy[1] - y) < minD)) continue;
+      out.push(it);
+    }
+    return out;
+  };
+  const toXY = (it) => ({ ...it, xy: proj.toMM(it.lat, it.lon) });
+  const peaks = opt.peaks ? pick((pois.peaks || []).map((pk) => {
+    let ele = Number.isFinite(pk.ele) ? pk.ele : NaN;
+    if (!Number.isFinite(ele) && sample) ele = sample(pk.lat, pk.lon);
+    return toXY({ ...pk, ele: Number.isFinite(ele) ? ele : -1 });
+  }), 'ele', Math.max(1, opt.peakCount || 5), 18, []) : [];
+  const places = opt.places ? pick((pois.places || []).map((pl) => toXY({ ...pl, pop: pl.pop || 0 })), 'pop', Math.max(1, opt.placeCount || 6), 15, peaks) : [];
+  const shapes = [];
+  const items = [...peaks.map((pk) => ({ ...pk, kind: 'peak' })), ...places.map((pl) => ({ ...pl, kind: 'place' }))];
+  for (const it of items) {
+    const [x, y] = it.xy;
+    let sym;
+    if (it.kind === 'peak') { const a = 3.8; sym = G.poly2([[[x, y + a * 0.58], [x - a / 2, y - a * 0.29], [x + a / 2, y - a * 0.29]]]); }
+    else sym = G.circle2(1.5, 24, x, y);
+    shapes.push(sym);
+    avoid.push([x - 2.2, y - 2.2, x + 2.2, y + 2.2]);
+  }
+  let labels = 0, skipped = 0;
+  const font = hasFont('fira-xb') ? 'fira-xb' : 'fira-b';
+  for (const it of items) {
+    const want = it.kind === 'peak' ? opt.peakNames : opt.placeNames;
+    if (!want || !it.name) continue;
+    const txt = it.kind === 'peak' && it.ele > 0 ? `${it.name} ${Math.round(it.ele)} m` : it.name;
+    const t = textStraight(txt, font, 3.0, 0, 0, 0.2);
+    if (t.cs.isEmpty()) continue;
+    const b = G.bounds2(t.cs);
+    const [x, y] = it.xy, cyb = (b[1] + b[3]) / 2, cxb = (b[0] + b[2]) / 2;
+    const tries = [[x + 2.8 - b[0], y - cyb], [x - 2.8 - b[2], y - cyb], [x - cxb, y + 3.0 - b[1]], [x - cxb, y - 3.0 - b[3]]];
+    let done = false;
+    for (const [tx, ty] of tries) {
+      const box = [b[0] + tx, b[1] + ty, b[2] + tx, b[3] + ty];
+      if (!inBox(box[0], box[1]) || !inBox(box[2], box[3]) || hitsAny(box)) continue;
+      shapes.push(G.translate2(t.cs, tx, ty));
+      avoid.push(box);
+      labels++; done = true;
+      break;
+    }
+    if (!done) skipped++;
+  }
+  if (skipped) warnings.push(`${skipped} Name${skipped > 1 ? 'n' : ''} ohne Platz – nur das Zeichen ist gesetzt`);
+  if (!items.length) warnings.push('Keine Gipfel oder Orte im Ausschnitt gefunden');
+  return {
+    cs: shapes.length ? G.inter2(G.union2(shapes), safe) : G.empty2(),
+    info: { peaks: peaks.map((pk) => `${pk.name || '?'} ${pk.ele > 0 ? Math.round(pk.ele) + ' m' : ''}`.trim()), places: places.map((pl) => pl.name), labels, source: pois.source },
+  };
+}
+
 function backText(lines, region, warnings) {
   const L = lines.filter((s) => s && s.trim());
   if (!L.length || !hasFont('fira-b')) return null;
@@ -473,7 +545,7 @@ function placeOne(bw, bh, tower) {
  * water: { source, sea: { coast: [{nodes, pts}] } | { land: [[ring, …], …] } | null,
  *          lakes: [{ rings, river }], rivers: [{ pts, w }] } (alle Punkte [lon, lat]).
  */
-export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
+export function buildModel(pIn, dem, water, progress = () => {}, track = null, opts = {}) {
   const t0 = Date.now();
   const plan = planGeometry(pIn);
   const p = plan.params;
@@ -594,10 +666,103 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
   });
   if (!riverCS.isEmpty()) rasterize(riverCS.toPolygons(), g, riverMask, 1);
 
-  // Bezugshöhen im Ausschnitt (ohne Meer)
-  const innerPolys = innerCS.toPolygons();
   const inside = new Uint8Array(N);
-  rasterize(innerPolys, g, inside, 1);
+  rasterize(innerCS.toPolygons(), g, inside, 1);
+
+  // Landmassen: zusammenhängendes Land (Seen und Flüsse zählen dazu), getrennt durch Meer.
+  // Angeklickte – bzw. bei „nur diese Landmasse“ alle anderen – werden zu Meer.
+  progress('Landmassen', 0.21);
+  const comp = new Int32Array(N).fill(-1);
+  const comps = [];
+  {
+    const stack = new Int32Array(N);
+    for (let q0 = 0; q0 < N; q0++) {
+      if (!inside[q0] || label[q0] === 1 || comp[q0] >= 0) continue;
+      const id = comps.length;
+      let n = 0, sx = 0, sy = 0, top = 0, i0 = nx, i1 = 0, j0 = ny, j1 = 0;
+      stack[top++] = q0; comp[q0] = id;
+      while (top) {
+        const q = stack[--top], i = q % nx, j = (q - i) / nx;
+        n++; sx += i; sy += j;
+        if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j;
+        const nb = [i > 0 ? q - 1 : -1, i < nx - 1 ? q + 1 : -1, j > 0 ? q - nx : -1, j < ny - 1 ? q + nx : -1];
+        for (const r of nb) if (r >= 0 && inside[r] && label[r] !== 1 && comp[r] < 0) { comp[r] = id; stack[top++] = r; }
+      }
+      comps.push({ id, n, cx: sx / n, cy: sy / n, i0, i1, j0, j1 });
+    }
+  }
+  const compAt = (pt, far = false) => {
+    if (!pt || !Number.isFinite(pt.lat)) return -1;
+    const [x, y] = proj.toMM(pt.lat, pt.lon);
+    const i = Math.round((x - g.x0) / c), j = Math.round((y - g.y0) / c);
+    for (let r = 0; r <= 4; r++) for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+      const ii = i + di, jj = j + dj;
+      if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
+      const v = comp[jj * nx + ii];
+      if (v >= 0) return v;
+    }
+    if (!far) return -1;
+    // weiter weg (z. B. Mitte liegt im Meer): nächstes Land
+    let best = -1, bd = Infinity;
+    for (let q = 0; q < N; q++) {
+      if (comp[q] < 0) continue;
+      const ii = q % nx, jj = (q - ii) / nx, d = (ii - i) ** 2 + (jj - j) ** 2;
+      if (d < bd) { bd = d; best = comp[q]; }
+    }
+    return best;
+  };
+  const landSel = p.land || {};
+  const drop = new Set();
+  if (landSel.keepOnly) {
+    const keepId = compAt(landSel.keepOnly, true);
+    const extra = new Set((landSel.keep || []).map(compAt));
+    if (keepId >= 0) for (const cp of comps) if (cp.id !== keepId && !extra.has(cp.id)) drop.add(cp.id);
+  } else for (const sd of landSel.drop || []) { const id = compAt(sd); if (id >= 0) drop.add(id); }
+  if (drop.size) {
+    for (let q = 0; q < N; q++) if (comp[q] >= 0 && drop.has(comp[q])) { label[q] = 1; riverMask[q] = 0; }
+    for (const lk of lakes) lk.nodes = lk.nodes.filter((q) => label[q] !== 1);
+    // Fläche der ausgeblendeten Landmassen (Rasterumriss, etwas größer, damit an der Küste nichts stehen bleibt)
+    const F = new Float64Array(N);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const q = j * nx + i;
+      F[q] = i === 0 || j === 0 || i === nx - 1 || j === ny - 1 ? -1 : comp[q] >= 0 && drop.has(comp[q]) ? 1 : -1;
+    }
+    const rings = contours(F, g).map((r) => simplifyRing(r, tol)).filter((r) => r.length >= 3);
+    if (rings.length) {
+      const dropCS = G.offset2(G.poly2(rings, 'EvenOdd'), 0.6 * c, 'Round', 16);
+      seaCS = G.union2([seaCS, G.inter2(dropCS, boxCS)]);
+      for (const lk of lakes) lk.cs = G.diff2(lk.cs, dropCS);
+      riverCS = G.diff2(riverCS, dropCS);
+    }
+  }
+  if (opts.analyse) {
+    // Für die Oberfläche: Umrisse der Landmassen (in Grad) zum Anklicken
+    const minN = Math.max(4, Math.round(3 / (c * c)));
+    const list = comps.filter((cp) => cp.n >= minN).sort((a, b) => b.n - a.n).slice(0, 150);
+    const out = list.map((cp) => {
+      let best = -1, bd = Infinity;
+      for (let j = cp.j0; j <= cp.j1; j++) for (let i = cp.i0; i <= cp.i1; i++) {
+        if (comp[j * nx + i] !== cp.id) continue;
+        const d = (i - cp.cx) ** 2 + (j - cp.cy) ** 2;
+        if (d < bd) { bd = d; best = j * nx + i; }
+      }
+      const si = best % nx, sj = (best - si) / nx;
+      const [slat, slon] = proj.toLatLon(g.x0 + si * c, g.y0 + sj * c);
+      const W = cp.i1 - cp.i0 + 3, H = cp.j1 - cp.j0 + 3;
+      const F = new Float64Array(W * H).fill(-1);
+      for (let jj = 1; jj < H - 1; jj++) for (let ii = 1; ii < W - 1; ii++) {
+        const q = (cp.j0 - 1 + jj) * nx + (cp.i0 - 1 + ii);
+        if (comp[q] === cp.id) F[jj * W + ii] = 1;
+      }
+      const g2 = { nx: W, ny: H, c, x0: g.x0 + (cp.i0 - 1) * c, y0: g.y0 + (cp.j0 - 1) * c };
+      const rings = contours(F, g2).map((r) => simplifyRing(r, Math.max(0.35, c))).filter((r) => r.length >= 3)
+        .map((r) => r.map(([x, y]) => proj.toLatLon(x, y)));
+      return { id: cp.id, area: cp.n * c * c, seed: { lat: slat, lon: slon }, rings, dropped: drop.has(cp.id) };
+    });
+    return { analysis: true, comps: out, total: comps.length, dropped: drop.size, centerComp: compAt(p.center, true), keepComp: landSel.keepOnly ? compAt(landSel.keepOnly, true) : -1 };
+  }
+
+  // Bezugshöhen im Ausschnitt (ohne Meer)
   let lo = Infinity, hi = -Infinity, anySea = false;
   for (let q = 0; q < N; q++) {
     if (!inside[q]) continue;
@@ -620,7 +785,6 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
   // Höhen (mm) je Knoten
   const Z = new Float64Array(N);
   for (let q = 0; q < N; q++) Z[q] = base + LIFT + (elev[q] - lo) * k;
-  const Zland = Float64Array.from(Z); // Gelände ohne abgesenkte Gewässer (für die Hangneigung)
   const lakeInfo = [];
   lakes.forEach((lk, kk) => {
     if (!lk.nodes.length) { lakeInfo.push(null); return; }
@@ -643,40 +807,6 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
 
   // Alle Gewässerflächen (auch ohne eigene Farbe) – Hänge und Strecke weichen ihnen aus
   const anyWaterCS = G.union2([seaCS, ...lakes.map((l) => l.cs), riverCS]);
-
-  // Steile Hänge: Neigung im Modell (so, wie man sie sieht), Grenze = Anteil der Landfläche
-  let rockCS = G.empty2(), slopeInfo = null;
-  if (p.slope && p.slope.enabled) {
-    progress('Steile Hänge', 0.27);
-    const sl = new Float64Array(N);
-    for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
-      const q = j * nx + i;
-      sl[q] = Math.hypot((Zland[q + 1] - Zland[q - 1]) / (2 * c), (Zland[q + nx] - Zland[q - nx]) / (2 * c));
-    }
-    const ss = gaussBlur(sl, nx, ny, 1.2);
-    const cand = [];
-    for (let q = 0; q < N; q++) if (inside[q] && label[q] === 0 && !riverMask[q]) cand.push(ss[q]);
-    cand.sort((x, y) => x - y);
-    const share = Math.min(0.9, Math.max(0.02, (p.slope.share || 30) / 100));
-    const thr = cand.length ? cand[Math.min(cand.length - 1, Math.floor((1 - share) * cand.length))] : Infinity;
-    if (cand.length && thr > 1e-4) {
-      const F = new Float64Array(N);
-      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-        const q = j * nx + i;
-        const border = i === 0 || j === 0 || i === nx - 1 || j === ny - 1;
-        F[q] = border ? -1 : ss[q] - thr;
-      }
-      const rings = contours(F, g).map((r) => simplifyRing(r, tol)).filter((r) => r.length >= 3);
-      if (rings.length) {
-        rockCS = G.poly2(rings, 'EvenOdd');
-        rockCS = G.clean2(G.opened(rockCS, 0.9), 2.0);
-        rockCS = G.inter2(G.diff2(rockCS, G.offset2(anyWaterCS, 0.3, 'Round', 16)), innerCS);
-      }
-      const deg = (Math.atan(thr) * 180) / Math.PI;
-      slopeInfo = { share: Math.round(share * 100), modelDeg: deg, realDeg: (Math.atan(thr / exag) * 180) / Math.PI, area: rockCS.isEmpty() ? 0 : rockCS.area() };
-      if (rockCS.isEmpty()) warnings.push('Keine zusammenhängenden steilen Hänge gefunden – Anteil erhöhen oder stärker überhöhen');
-    }
-  }
 
   // GPX-Strecke: Linie (mit Start und Ziel) in mm
   let trackCS = G.empty2(), gpxStats = null;
@@ -702,6 +832,33 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
     gpxStats = trackStats(track, sample);
   }
 
+  // Markierung (Herz, Stern, Punkt, Pin) – erhaben auf dem Gelände
+  let markCS = G.empty2(), markInfo = null;
+  if (p.mark && p.mark.enabled) {
+    const at = Number.isFinite(p.mark.lat) ? p.mark : p.center;
+    const [mx, my] = proj.toMM(at.lat, at.lon);
+    const shape = markerShape(p.mark.shape || 'heart', Math.max(4, p.mark.size || 10));
+    markCS = G.inter2(G.translate2(shape, mx, my), G.offset2(innerCS, -0.6, 'Round', 32));
+    if (markCS.isEmpty()) warnings.push('Die Markierung liegt außerhalb der Karte');
+    else markInfo = { shape: p.mark.shape, lat: at.lat, lon: at.lon };
+  }
+
+  // Gipfel und Orte: Zeichen und Namen, erhaben auf dem Gelände
+  let poiCS = G.empty2(), poiInfo = null;
+  const pois = opts.pois;
+  if (pois && p.poi && (p.poi.peaks || p.poi.places)) {
+    progress('Gipfel und Orte', 0.29);
+    const landAt = (x, y) => {
+      const i = Math.round((x - g.x0) / c), j = Math.round((y - g.y0) / c);
+      if (i < 0 || j < 0 || i >= nx || j >= ny) return false;
+      const q = j * nx + i;
+      return !!inside[q] && label[q] !== 1;
+    };
+    const r = placePois(p, pois, proj, innerCS, markCS, sample, warnings, landAt);
+    poiCS = r.cs;
+    poiInfo = r.info;
+  }
+
   // Körper
   progress('Gelände-Körper', 0.3);
   const T = heightSolid(Z, g, 1, 1, nx - 2, ny - 2, 0, 0);
@@ -719,10 +876,17 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
   // deckungsgleichen Flächen, die Splitterkörper erzeugen könnten.
   const coats = [];
   if (!waterCS.isEmpty()) coats.push({ key: 'water', name: 'Gewässer', slot: p.slots.water, cs: waterCS });
-  if (!rockCS.isEmpty() && p.slots.rock !== p.slots.land) coats.push({ key: 'rock', name: 'Steile Hänge', slot: p.slots.rock, cs: rockCS });
   const carve = gpxOn && p.gpx.style === 'carve' && !trackCS.isEmpty();
-  // Erhabene Strecke: darunter keine farbige Deckschicht (sonst überlappen Teile)
-  if (gpxOn && !carve && !trackCS.isEmpty()) for (const L of coats) L.cs = G.diff2(L.cs, trackCS);
+  // Erhabene Auflagen (Vorrang: Markierung > Gipfel und Orte > Strecke). Darunter keine farbige
+  // Deckschicht und keine Überlappung untereinander – sonst überlappen Teile.
+  const overlays = [];
+  if (!markCS.isEmpty()) overlays.push({ key: 'mark', name: 'Markierung', slot: p.slots.mark, cs: markCS, h: MARK_H });
+  if (!poiCS.isEmpty()) overlays.push({ key: 'poi', name: 'Gipfel und Orte', slot: p.slots.poi, cs: poiCS, h: RIB });
+  if (gpxOn && !carve && !trackCS.isEmpty()) overlays.push({ key: 'track', name: 'Strecke', slot: p.gpx.style === 'color' ? p.slots.track : p.slots.land, cs: trackCS, h: RIB });
+  let taken = G.empty2();
+  for (const O of overlays) { O.cs = G.diff2(O.cs, taken); taken = G.union2([taken, O.cs]); }
+  if (!taken.isEmpty()) for (const L of coats) L.cs = G.diff2(L.cs, taken);
+  if (carve && !taken.isEmpty()) trackCS = G.diff2(trackCS, taken); // unter Markierung und Namen keine Rinne
   let landM = TI;
   let Tdown = null;
   if (coats.length || carve) Tdown = heightSolid(Z, g, 0, 0, nx - 1, ny - 1, -TW, -2);
@@ -732,21 +896,58 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
     L.mesh = G.track(TI.intersect(S));
     landM = G.track(landM.subtract(S));
   });
-  // GPX-Strecke: eingetieft (Rinne, Boden in Landfarbe) oder als erhabenes Band auf dem Gelände
-  let ribbonM = null;
+  // GPX-Strecke eingetieft (Rinne, Boden in Landfarbe)
   if (carve) {
-    progress('Strecke eintiefen', 0.58);
+    progress('Strecke eintiefen', 0.56);
     const Sg = G.track(prism(trackCS).subtract(Tdown));
     landM = G.track(landM.subtract(Sg));
     for (const L of coats) L.mesh = G.track(L.mesh.subtract(Sg));
-  } else if (gpxOn && !trackCS.isEmpty()) {
-    progress('Strecke', 0.58);
-    const Tup = heightSolid(Z, g, 1, 1, nx - 2, ny - 2, RIB, 0.5);
-    const A = G.track(Tup.intersect(prism(trackCS)));
-    // in Landfarbe: überlappend vereinigen (nur aufliegende Flächen vereinigen sich unsauber)
-    if (p.gpx.style === 'color' && p.slots.track !== p.slots.land) ribbonM = G.track(A.subtract(TI));
-    else landM = G.union3([landM, A]);
   }
+  // Erhabene Auflagen als Band auf dem Gelände; in Landfarbe überlappend vereinigen
+  // (nur aufliegende Flächen vereinigen sich unsauber)
+  const Tups = new Map();
+  for (const O of overlays) {
+    if (O.cs.isEmpty()) continue;
+    progress(O.name, 0.58);
+    let Tu = Tups.get(O.h);
+    if (!Tu) { Tu = heightSolid(Z, g, 1, 1, nx - 2, ny - 2, O.h, 0.5); Tups.set(O.h, Tu); }
+    const A = G.track(Tu.intersect(prism(O.cs)));
+    if (O.slot === p.slots.land) landM = G.union3([landM, A]);
+    else O.mesh = G.track(A.subtract(TI));
+  }
+
+  // Farben nach Höhe: waagerechte Grenzen in Prozent zwischen tiefstem und höchstem Punkt.
+  // Jede Schicht hat nur eine Geländefarbe – ein Farbwechsel je Grenze.
+  const zoneParts = [];
+  let zoneInfo = null;
+  if (p.zones && p.zones.enabled) {
+    progress('Höhenstufen', 0.62);
+    const ts = [p.zones.t1].concat(p.zones.levels >= 2 ? [p.zones.t2] : []).map((v) => Math.min(99, Math.max(1, +v || 20)) / 100);
+    const bounds = ts.map((t, i) => ({ t, slot: i === 0 ? p.slots.zone1 : p.slots.zone2, n: i + 1 })).sort((a, b) => a.t - b.t);
+    zoneInfo = [];
+    // Grenzen ab dem tiefsten Punkt; gleiche Farbe wie darunter = keine eigene Grenze
+    const eff = [];
+    let below = p.slots.land;
+    for (const b of bounds) {
+      const z = Math.round((base + LIFT + b.t * (hi - lo) * k) * 5) / 5;
+      const m = Math.round(lo + b.t * (hi - lo));
+      zoneInfo.push({ pct: Math.round(b.t * 100), m, z, slot: b.slot });
+      if (z >= zTop - 0.2) { warnings.push(`Höhenstufe ab ${Math.round(b.t * 100)} % (${fmtInt(m)} m) liegt über dem höchsten Punkt – entfällt`); continue; }
+      if (b.slot === below || (eff.length && z <= eff[eff.length - 1].z)) continue;
+      eff.push({ ...b, z, m });
+      below = b.slot;
+    }
+    for (let i = 0; i < eff.length; i++) {
+      const b = eff[i];
+      if (b.slot === p.slots.land) continue;
+      const z1 = i + 1 < eff.length ? eff[i + 1].z : Math.ceil(zTop + 3);
+      const cut = G.slab(boxCS, b.z, z1);
+      const part = G.track(landM.intersect(cut));
+      landM = G.track(landM.subtract(cut));
+      if (!part.isEmpty()) zoneParts.push({ key: 'zone' + b.n, name: `Höhenstufe ab ${fmtInt(b.m)} m`, slot: b.slot, mesh: part });
+    }
+  }
+
 
   // Rahmen, Schrift, Schlüssellöcher, Standfüße
   progress('Rahmen und Schrift', 0.7);
@@ -799,6 +1000,7 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
       ...demCredits.filter(Boolean).map((c) => 'Höhen: ' + c),
       ...(demCredits.includes(null) ? TERRAIN_BACK : []),
       water.source && (seaNote || lakes.length || !riverCS.isEmpty()) ? SOURCE_BACK[water.source] : '',
+      poiInfo && poiInfo.source === 'osm' && water.source !== 'osm' ? 'Gipfel und Orte © OpenStreetMap-Mitwirkende (ODbL)' : '',
       p.back.custom || '',
     ];
     const region = G.offset2(innerCS, -4, 'Round', 32);
@@ -825,10 +1027,12 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
   const simp = (m) => (m ? dropSlivers(G.track(m.simplify(0.004))) : m);
   landM = simp(landM);
   for (const L of coats) L.mesh = L.mesh && !L.mesh.isEmpty() ? simp(L.mesh) : null;
+  for (const Zp of zoneParts) Zp.mesh = simp(Zp.mesh);
 
   const parts = [{ key: 'land', name: 'Gelände', slot: p.slots.land, mesh: landM }];
+  for (const Zp of zoneParts) if (Zp.mesh && !Zp.mesh.isEmpty()) parts.push(Zp);
   for (const L of coats) if (L.mesh) parts.push({ key: L.key, name: L.name, slot: L.slot, mesh: L.mesh });
-  if (ribbonM && !ribbonM.isEmpty()) parts.push({ key: 'track', name: 'Strecke', slot: p.slots.track, mesh: ribbonM });
+  for (const O of overlays) if (O.mesh && !O.mesh.isEmpty()) parts.push({ key: O.key, name: O.name, slot: O.slot, mesh: O.mesh });
   if (frameM && !frameM.isEmpty()) parts.push({ key: 'frame', name: 'Rahmen', slot: p.slots.frame, mesh: frameM });
   if (textM && !textM.isEmpty()) parts.push({ key: 'text', name: 'Schrift', slot: p.slots.text, mesh: textM });
   // gleiche Farbe: Teile zusammenfassen (weniger Teile in Bambu Studio)
@@ -853,8 +1057,9 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
   const multi = finalParts.length > 1 && sw.swaps > 0;
   const tower = multi ? towerEstimate(sw.perLayer) : null;
   if (sw.swaps > 40) {
-    const why = [p.water.rivers === 'color' && !riverCS.isEmpty() && colorWater && 'Flüsse', coats.some((L) => L.key === 'rock') && 'steile Hänge', ribbonM && p.gpx.style === 'color' && 'die Strecke'].filter(Boolean);
-    const tips = { 'Flüsse': 'Flüsse „nur eingetieft“', 'steile Hänge': 'steile Hänge ohne eigene Farbe', 'die Strecke': 'Strecke eingetieft oder in Landfarbe' };
+    const own = (key) => overlays.some((O) => O.key === key && O.mesh);
+    const why = [p.water.rivers === 'color' && !riverCS.isEmpty() && colorWater && 'Flüsse', own('track') && 'die Strecke', own('poi') && 'Gipfel und Orte'].filter(Boolean);
+    const tips = { 'Flüsse': 'Flüsse „nur eingetieft“', 'die Strecke': 'Strecke eingetieft oder in Landfarbe', 'Gipfel und Orte': 'Gipfel und Orte in Landfarbe' };
     warnings.push(`${sw.swaps} Farbwechsel (je ca. 80 s und etwas Spülmaterial)${why.length ? ` – ${why.join(', ')} liegen auf vielen Höhen. Weniger Wechsel: ${why.map((w) => tips[w]).join(', ')}` : ''}.`);
   }
   const bw = dims.outerW, bh = dims.outerH;
@@ -877,7 +1082,7 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
     demSource: dem ? dem.source || 'terrain-tiles' : null, demLabel: dem ? dem.label || '' : '', demCredits: dem ? (dem.credits || [null]) : [],
     lakes: lakes.length, flatLakes: lakeInfo.filter((x) => x && x.flat).length, sea: !seaCS.isEmpty(), rivers: !riverCS.isEmpty(),
     waterArea: waterCS.isEmpty() ? 0 : waterCS.area(), seconds: (Date.now() - t0) / 1000,
-    slope: slopeInfo, gpx: gpxStats, gpxStyle: gpxOn ? p.gpx.style : null, keyholes: keyholes.length, frameZ: p.frame.enabled ? Zf : 0,
+    zones: zoneInfo, land: { total: comps.length, dropped: drop.size }, mark: markInfo, poi: poiInfo, gpx: gpxStats, gpxStyle: gpxOn ? p.gpx.style : null, keyholes: keyholes.length, frameZ: p.frame.enabled ? Zf : 0,
     feet: feet ? { front: feet.front, slotW: feet.slotW } : null,
   };
   return {

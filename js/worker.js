@@ -1,5 +1,5 @@
 // worker.js – rechnet im Hintergrund (Web Worker), damit die Oberfläche flüssig bleibt.
-// Nachrichten: build, export3mf, exportStl, report. Für jede Berechnung startet die Seite
+// Nachrichten: build, landmasses, export3mf, exportStl, report. Für jede Berechnung startet die Seite
 // einen neuen Worker; so wird der WASM-Speicher vollständig freigegeben.
 import { ManifoldModule, FONT_URLS } from './vendor.js';
 import { initGeo } from './lib/geo.js';
@@ -30,7 +30,7 @@ self.onmessage = async (ev) => {
   try {
     await init();
     if (msg.type === 'build') {
-      result = buildModel(msg.params, msg.dem, msg.water, (step, frac) => post({ type: 'progress', step, frac }), msg.track || null);
+      result = buildModel(msg.params, msg.dem, msg.water, (step, frac) => post({ type: 'progress', step, frac }), msg.track || null, { pois: msg.pois || null });
       post({ type: 'progress', step: 'Prüfen', frac: 0.95 });
       report = makeReport(result);
       const meshes = [], transfer = [];
@@ -42,6 +42,9 @@ self.onmessage = async (ev) => {
       let feet = null;
       if (result.feet) feet = { positions: result.feet.arrays.positions.slice(), indices: result.feet.arrays.indices.slice(), slot: result.params.slots.frame };
       post({ type: 'built', meshes, feet, meta: result.meta, report, warnings: result.warnings, place: result.place, towerPos: result.towerPos, primeTower: result.primeTower }, transfer);
+    } else if (msg.type === 'landmasses') {
+      const r = buildModel(msg.params, null, msg.water, () => {}, null, { analyse: true });
+      post({ type: 'landmasses', ...r });
     } else if (msg.type === 'export3mf') {
       const r = makeProjectFile(result, msg.thumbs || null);
       post({ type: 'file', id: msg.id, bytes: r.bytes }, [r.bytes.buffer]);

@@ -1,5 +1,6 @@
 // data.js – Datenabruf im Browser: Höhendaten (Terrain Tiles), Gewässer aus OpenStreetMap
-// (Overpass) bis 60 km Kartenbreite, darüber aus Natural Earth. Alle Punkte als [lon, lat].
+// (Overpass) bis 60 km Kartenbreite, darüber aus Natural Earth; Gipfel und Orte aus OpenStreetMap
+// bzw. Natural Earth. Alle Punkte als [lon, lat].
 
 const D2R = Math.PI / 180;
 export const TERRAIN_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
@@ -162,7 +163,7 @@ function overpassError(text) {
   return m ? m[1].trim() : 'Antwort ist kein JSON';
 }
 
-export async function fetchOverpass(query, { signal, busy = noop } = {}) {
+export async function fetchOverpass(query, { signal, busy = noop, what = 'Gewässer' } = {}) {
   let errors = [];
   for (let round = 0; round < 3; round++) {
     if (round > 0) {
@@ -174,7 +175,7 @@ export async function fetchOverpass(query, { signal, busy = noop } = {}) {
     errors = [];
     for (const srv of OVERPASS_SERVERS) {
       try {
-        busy(`Gewässer laden (${srv.name}) …`);
+        busy(`${what} laden (${srv.name}) …`);
         const r = await fetch(srv.url, { method: 'POST', body: 'data=' + encodeURIComponent(query), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal });
         if (!r.ok) throw new Error(`antwortet mit ${r.status}${r.status === 429 ? ' (zu viele Anfragen)' : r.status >= 502 ? ' (ausgelastet)' : ''}`);
         const text = await r.text();
@@ -188,7 +189,7 @@ export async function fetchOverpass(query, { signal, busy = noop } = {}) {
       }
     }
   }
-  throw new Error(`Gewässer konnten nicht geladen werden (${errors.join('; ')}). Bitte in ein paar Minuten noch einmal versuchen.`);
+  throw new Error(`${what} konnten nicht geladen werden (${errors.join('; ')}). Bitte in ein paar Minuten noch einmal versuchen.`);
 }
 
 const keyOf = (p) => p[0].toFixed(7) + ',' + p[1].toFixed(7);
@@ -356,4 +357,71 @@ export async function fetchNaturalEarth(bbox, res, lat, groundWidth, opt = {}) {
 /** Mindestumfang für Seen aus OSM: Seen unter etwa 1,5 mm im Modell entfallen ohnehin. */
 export function minPerimeter(scale) {
   return (4 * 1.5) / scale;
+}
+
+// ---------------------------------------------------------------------------
+// Gipfel und Orte
+// ---------------------------------------------------------------------------
+export const PEAKS_OSM_MAX_M = 120000; // darüber Gipfel aus Natural Earth
+export const PLACES_OSM_MAX_M = 250000; // darüber Orte aus Natural Earth
+const VILLAGES_MAX_M = 25000; // Dörfer nur bei kleinen Ausschnitten
+const PLACE_POP = { city: 100000, town: 10000, village: 1000 };
+
+/** Höhe aus einem OSM-ele-Wert („1141“, „1141 m“, „1.141,2“ …). */
+export function parseEle(v) {
+  if (v == null) return NaN;
+  let t = String(v).trim().replace(/\s*m$/i, '');
+  if (/^\d{1,2}\.\d{3}(,\d+)?$/.test(t)) t = t.replace('.', '');
+  const x = parseFloat(t.replace(',', '.'));
+  return Number.isFinite(x) && x > -500 && x < 9000 ? x : NaN;
+}
+
+/** Gipfel und Orte im Bereich bbox [s, w, n, e]: { source, peaks:[{lat,lon,name,ele}], places:[{lat,lon,name,pop}] } */
+export async function fetchPois(bbox, groundWidth, opt = {}) {
+  const out = { source: null, peaks: [], places: [], sources: [] };
+  const osmPeaks = opt.peaks && groundWidth <= PEAKS_OSM_MAX_M;
+  const osmPlaces = opt.places && groundWidth <= PLACES_OSM_MAX_M;
+  if (osmPeaks || osmPlaces) {
+    const b = bbox.map((v) => v.toFixed(5)).join(',');
+    const lines = [];
+    if (osmPeaks) lines.push(`node["natural"~"^(peak|volcano)$"]["name"](${b});`);
+    if (osmPlaces) lines.push(`node["place"~"^(city|town${groundWidth <= VILLAGES_MAX_M ? '|village' : ''})$"]["name"](${b});`);
+    const q = `[out:json][timeout:60][maxsize:100000000];\n(\n  ${lines.join('\n  ')}\n);\nout qt;`;
+    const { json } = await fetchOverpass(q, { ...opt, what: 'Gipfel und Orte' });
+    for (const el of json.elements || []) {
+      const t = el.tags || {};
+      const name = t['name:de'] || t.name;
+      if (!name || !Number.isFinite(el.lat)) continue;
+      if (t.natural) out.peaks.push({ lat: el.lat, lon: el.lon, name, ele: parseEle(t.ele) });
+      else if (t.place) {
+        const pop = parseInt(String(t.population || '').replace(/[^0-9]/g, ''), 10);
+        out.places.push({ lat: el.lat, lon: el.lon, name, pop: Number.isFinite(pop) && pop > 0 ? pop : PLACE_POP[t.place] || 500, kind: t.place });
+      }
+    }
+    out.sources.push('osm');
+  }
+  const [s, w, n, e] = bbox;
+  const inB = (lat, lon) => lat >= s && lat <= n && lon >= w && lon <= e;
+  if (opt.peaks && !osmPeaks) {
+    const j = await loadNE('ne_10m_geography_regions_elevation_points', opt);
+    for (const f of j.features) {
+      const pr = f.properties || {}, c = f.geometry && f.geometry.coordinates;
+      if (!c || !inB(c[1], c[0]) || pr.featurecla !== 'mountain') continue;
+      const name = pr.name_de || pr.name;
+      if (name) out.peaks.push({ lat: c[1], lon: c[0], name, ele: +pr.elevation || NaN });
+    }
+    out.sources.push('ne');
+  }
+  if (opt.places && !osmPlaces) {
+    const j = await loadNE('ne_50m_populated_places', opt);
+    for (const f of j.features) {
+      const pr = f.properties || {}, c = f.geometry && f.geometry.coordinates;
+      if (!c || !inB(c[1], c[0])) continue;
+      const name = pr.NAME_DE || pr.NAME;
+      if (name) out.places.push({ lat: c[1], lon: c[0], name, pop: +pr.POP_MAX || 0 });
+    }
+    out.sources.push('ne');
+  }
+  out.source = out.sources.includes('osm') ? 'osm' : 'ne';
+  return out;
 }

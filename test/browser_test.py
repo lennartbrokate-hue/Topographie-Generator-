@@ -1,6 +1,8 @@
 # Browser-Test ohne Internet: Playwright mit Chrome, alle externen Dienste nachgebildet
 # (CDN aus node_modules, Höhenkacheln künstlich, Overpass und Natural Earth aus Testdaten).
-# Aufruf: python3 test/browser_test.py [szenario]   (szenario: gebirge | real | amtlich | v2 | europa | kreis)
+# Aufruf: python3 test/browser_test.py [szenario]
+#   szenario: gebirge | real | amtlich | v2 | europa | kreis | v3 (Europa ohne fremde Landmassen, Höhenstufen,
+#   Gipfel/Orte aus Natural Earth, Herz) | gipfel (Harz, Gipfel/Orte aus OSM) | mobil (Handy, Küste antippen)
 import io, json, math, os, re, sys, threading, time, http.server, socketserver, functools
 import numpy as np
 from PIL import Image
@@ -62,6 +64,21 @@ def overpass_json():
         {'type': 'way', 'id': 6, 'tags': {'waterway': 'river', 'name': 'Testfluss'}, 'nodes': list(range(500, 620)), 'geometry': river},
     ]}
 
+def poi_json():
+    # Testgipfel und -orte um den Harz
+    pk = [(51.80, 10.62, 'Brocken', '1141'), (51.76, 10.55, 'Wurmberg', '971'), (51.70, 10.80, 'Achtermann', '925 m'), (51.62, 10.40, 'Ravensberg', None)]
+    pl = [(51.84, 10.78, 'Wernigerode', 'town', '32000'), (51.90, 10.43, 'Goslar', 'town', '50000'), (51.72, 10.92, 'Blankenburg', 'town', None), (51.55, 10.25, 'Herzberg', 'town', '12000')]
+    el = []
+    for i, (la, lo, n, e) in enumerate(pk):
+        t = {'natural': 'peak', 'name': n}
+        if e: t['ele'] = e
+        el.append({'type': 'node', 'id': 9000 + i, 'lat': la, 'lon': lo, 'tags': t})
+    for i, (la, lo, n, k, pop) in enumerate(pl):
+        t = {'place': k, 'name': n}
+        if pop: t['population'] = pop
+        el.append({'type': 'node', 'id': 9100 + i, 'lat': la, 'lon': lo, 'tags': t})
+    return {'version': 0.6, 'elements': el}
+
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -108,6 +125,10 @@ def route(r):
         return r.fulfill(status=200, body=dgm5_png(*map(int, m.groups())), headers={'content-type': 'image/png', 'access-control-allow-origin': '*'})
     if 'overpass' in url or 'kumi.systems' in url or 'mail.ru' in url:
         stats['overpass'] += 1
+        body = r.request.post_data or ''
+        if 'peak' in body or 'place' in body:
+            stats['poi'] = stats.get('poi', 0) + 1
+            return r.fulfill(status=200, body=json.dumps(poi_json()), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
         return r.fulfill(status=200, body=json.dumps(overpass_json()), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
     if 'tile.openstreetmap.org' in url:
         return r.fulfill(status=200, body=blank_png(), headers={'content-type': 'image/png'})
@@ -122,7 +143,10 @@ def main():
     httpd = serve()
     with sync_playwright() as p:
         b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'])
-        ctx = b.new_context(viewport={'width': 1400, 'height': 900}, accept_downloads=True)
+        if SZ == 'mobil':
+            ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True, accept_downloads=True)
+        else:
+            ctx = b.new_context(viewport={'width': 1400, 'height': 900}, accept_downloads=True)
         ctx.route('**/*', route)
         page = ctx.new_page()
         logs = []
@@ -147,7 +171,7 @@ def main():
             page.fill('#km', '12'); page.dispatch_event('#km', 'change')
             page.click('#st3 summary')
         elif SZ == 'v2':
-            # Version 2: GPX-Strecke (farbig), steile Hänge, Schlüssellöcher, Standfüße
+            # Version 2: GPX-Strecke (farbig), Höhenstufe (seit 3.0 statt steiler Hänge), Schlüssellöcher, Standfüße
             gpx = os.path.join(OUT, 'testrunde.gpx')
             pts = []
             for k in range(0, 361, 2):
@@ -162,7 +186,7 @@ def main():
             page.click('#stG summary')
             page.set_input_files('#gpxFile', gpx)
             page.wait_for_function("document.getElementById('gpxInfo').textContent.includes('Brockenrunde')")
-            page.click('#st3 summary'); page.check('#slopeOn')
+            page.click('#st3 summary'); page.check('#zonesOn')
             page.click('#st5 summary'); page.check('#keyOn'); page.check('#feetOn')
             page.fill('#textBottom', 'HARZ 2026'); page.dispatch_event('#textBottom', 'change')
         elif SZ == 'europa':
@@ -175,9 +199,63 @@ def main():
             page.fill('#km', '300'); page.dispatch_event('#km', 'change')
             page.click('#st2 summary'); page.click('#shape button[data-v="circle"]')
             page.click('#st6 summary'); page.select_option('#preset', 'klassisch')
+        elif SZ == 'v3':
+            # Europa ohne Afrika und Inseln (nur Landmasse in der Mitte, Großbritannien wieder dazu),
+            # zwei Höhenstufen, Gipfel und Orte (Natural Earth), Herz bei Rostock
+            page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 50.5, lon: 12.0 }; }""")
+            page.click('#kmPresets button[data-km="4000"]')
+            page.fill('#name', 'Europa'); page.dispatch_event('#name', 'change')
+            page.click('#btnLandMid')
+            page.wait_for_function("window.__topo.lands && !window.__topo.busy", timeout=120000)
+            lands = page.evaluate("() => window.__topo.lands.comps.map((c) => ({ id: c.id, area: Math.round(c.area), dropped: c.dropped, seed: c.seed }))")
+            print('Landmassen', len(lands), 'aus', sum(1 for c in lands if c['dropped']), lands[:6])
+            # Großbritannien (größte ausgeblendete Landmasse nördlich von 50°) antippen
+            gb = max((c for c in lands if c['dropped'] and c['seed']['lat'] > 50 and c['seed']['lon'] < 2), key=lambda c: c['area'])
+            pt = page.evaluate("(s) => { const m = window.__topoMap; const p = m.latLngToContainerPoint([s.lat, s.lon]); const r = document.getElementById('map').getBoundingClientRect(); return [p.x + r.left, p.y + r.top]; }", gb['seed'])
+            page.mouse.click(pt[0], pt[1])
+            print('nach Klick', page.evaluate("() => JSON.stringify(window.__topo.params.land).slice(0, 300)"))
+            page.screenshot(path=f'{OUT}/ui_{SZ}_landmassen.png')
+            page.click('#st3 summary'); page.check('#zonesOn'); page.click('#zoneLevels button[data-v="2"]')
+            page.click('#stP summary'); page.check('#pkOn'); page.check('#plOn'); page.check('#mkOn')
+            page.evaluate("() => { const S = window.__topo; S.params.mark.lat = 54.09; S.params.mark.lon = 12.13; }")
+            page.click('#st5 summary'); page.fill('#textTop', 'EUROPA'); page.dispatch_event('#textTop', 'change')
+        elif SZ == 'gipfel':
+            page.fill('#q', 'Harz'); page.click('#btnSearch')
+            page.wait_for_selector('#results li'); page.click('#results li')
+            page.fill('#km', '50'); page.dispatch_event('#km', 'change')
+            page.click('#st3 summary'); page.check('#zonesOn')
+            page.fill('#zoneT1', '45'); page.dispatch_event('#zoneT1', 'change')
+            page.click('#stP summary'); page.check('#pkOn'); page.check('#plOn'); page.check('#mkOn'); page.click('#mkShape button[data-v="star"]')
+        elif SZ == 'mobil':
+            # Handy: Küste mit Inseln (Natural Earth), Insel antippen, Höhenstufe, Bauen mit Detailgrad „mittel“
+            page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 54.45, lon: 13.2 }; }""")
+            page.screenshot(path=f'{OUT}/ui_{SZ}_start.png')
+            page.tap('#st1 summary') if not page.evaluate("document.getElementById('st1').open") else None
+            page.fill('#km', '140'); page.dispatch_event('#km', 'change')
+            page.fill('#name', 'Ostsee'); page.dispatch_event('#name', 'change')
+            page.tap('#btnLand')
+            page.wait_for_function("window.__topo.lands && !window.__topo.busy", timeout=120000)
+            lands = page.evaluate("() => window.__topo.lands.comps.map((c) => ({ id: c.id, area: Math.round(c.area), dropped: c.dropped, seed: c.seed }))")
+            print('Landmassen', len(lands), [(c['area'], round(c['seed']['lat'], 2), round(c['seed']['lon'], 2)) for c in lands[:8]])
+            page.screenshot(path=f'{OUT}/ui_{SZ}_landmassen.png')
+            # zweitgrößte Landmasse (Insel) antippen
+            isl = sorted(lands, key=lambda c: -c['area'])[1]
+            pt = page.evaluate("(s) => { const m = window.__topoMap; const p = m.latLngToContainerPoint([s.lat, s.lon]); const r = document.getElementById('map').getBoundingClientRect(); return [p.x + r.left, p.y + r.top]; }", isl['seed'])
+            page.touchscreen.tap(pt[0], pt[1])
+            time.sleep(0.3)
+            print('nach Antippen', page.evaluate("() => JSON.stringify(window.__topo.params.land)"))
+            page.screenshot(path=f'{OUT}/ui_{SZ}_insel_aus.png')
+            page.tap('#st3 summary'); page.check('#zonesOn')
+            time.sleep(0.5)
+            page.screenshot(path=f'{OUT}/ui_{SZ}_relief.png')
+            page.tap('#st6 summary')
+            time.sleep(0.5)
+            page.screenshot(path=f'{OUT}/ui_{SZ}_farben.png')
+            ov = page.evaluate("""() => { const w = document.documentElement.scrollWidth; return { scrollWidth: w, inner: innerWidth, wide: [...document.querySelectorAll('#side *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 5).map((e) => e.id || e.tagName) }; }""")
+            print('Breite', ov)
         page.screenshot(path=f'{OUT}/ui_{SZ}_vorher.png')
         t0 = time.time()
-        page.click('#btnBuild')
+        page.click('#btnBuild') if SZ != 'mobil' else page.tap('#btnBuild')
         page.wait_for_function("!document.getElementById('out').hidden || !document.getElementById('err').hidden", timeout=240000)
         dt = time.time() - t0
         err = page.text_content('#err') if page.is_visible('#err') else ''
@@ -186,6 +264,8 @@ def main():
         credits = page.text_content('#credits') or ''
         time.sleep(1.0)
         page.screenshot(path=f'{OUT}/ui_{SZ}_3d.png')
+        meta = page.evaluate("() => window.__topo.built && JSON.stringify({ zones: window.__topo.built.meta.zones, land: window.__topo.built.meta.land, poi: window.__topo.built.meta.poi, mark: window.__topo.built.meta.mark, cell: window.__topo.built.meta.cell, detail: window.__topo.built.detail })")
+        print('Meta', meta)
         files = {}
         if not err:
             for btn, name in [('#dl3mf', '3mf'), ('#dlStl', 'zip'), ('#dlRep', 'txt')]:

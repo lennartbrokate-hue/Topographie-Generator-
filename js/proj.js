@@ -5,7 +5,7 @@
 // von Europa weichen Maßstab und Winkel am Rand nur wenige Prozent ab (Web-Mercator: über 50 %).
 // Modellkoordinaten in mm, (0, 0) = Kartenmitte, y zeigt nach Norden.
 
-export const VERSION = '2.0';
+export const VERSION = '3.0';
 export const R_EARTH = 6371008.8;
 const D2R = Math.PI / 180;
 const SQ3 = Math.sqrt(3);
@@ -127,7 +127,11 @@ export const DEFAULTS = {
   frame: { enabled: true, width: 12, height: 4.0 },
   text: { top: 'HARZ', bottom: '', font: 'fira-xb', cap: 0 },
   back: { enabled: true, custom: '' },
-  slope: { enabled: false, share: 30 },
+  zones: { enabled: false, levels: 1, t1: 20, t2: 60 },
+  land: { drop: [], keepOnly: null, keep: [] },
+  mark: { enabled: false, shape: 'heart', size: 10, lat: null, lon: null },
+  poi: { peaks: false, peakNames: true, peakCount: 5, places: false, placeNames: true, placeCount: 6 },
+  detail: 'auto',
   gpx: { enabled: false, style: 'color', width: 1.2, markers: true, name: '', date: '', backStats: { dist: true, elev: true, time: true, date: true } },
   mount: { keyholes: false, feet: false },
   filaments: [
@@ -135,7 +139,7 @@ export const DEFAULTS = {
     { color: '#0086D6', label: 'Cyan', kind: 'PLA' },
     { color: '#8E9089', label: 'Grau', kind: 'PLA' },
   ],
-  slots: { land: 1, water: 2, frame: 1, text: 2, rock: 3, track: 2 },
+  slots: { land: 1, water: 2, frame: 1, text: 2, zone1: 3, zone2: 3, track: 2, mark: 2, poi: 2 },
 };
 
 function deepMerge(base, over) {
@@ -150,12 +154,16 @@ function deepMerge(base, over) {
 }
 
 export function withDefaults(p) {
-  return deepMerge(DEFAULTS, p || {});
+  // Kopie der Vorgaben, damit spätere Änderungen an Listen und Unterobjekten sie nicht verändern
+  return deepMerge(JSON.parse(JSON.stringify(DEFAULTS)), p || {});
 }
 
-/** Rasterweite des Geländes im Modell (mm): etwa 520 Punkte über die Breite, 0,3–0,6 mm. */
-export function cellSize(innerW) {
-  return Math.min(0.6, Math.max(0.3, innerW / 520));
+/** Detailgrad: Punkte über die Breite. „auto“ wählt die Oberfläche je nach Gerät (Handy weniger). */
+export const DETAIL_POINTS = { high: 520, mid: 400, low: 300 };
+
+/** Rasterweite des Geländes im Modell (mm): standardmäßig etwa 520 Punkte über die Breite. */
+export function cellSize(innerW, points = 520) {
+  return Math.min(0.8, Math.max(0.3, innerW / points));
 }
 
 /** Amtliche Geländemodelle (Laserscan) nur für kleine Ausschnitte – darüber sind die Terrain Tiles fein genug. */
@@ -184,7 +192,7 @@ export function planGeometry(pIn) {
   const lats = ll.map((c) => c[0]), lons = ll.map((c) => c[1]);
   const bbox = [Math.max(-85, Math.min(...lats)), Math.min(...lons), Math.min(85, Math.max(...lats)), Math.max(...lons)];
   return {
-    params: p, dims: d, scale, ratio: Math.round(1000 / scale), proj, cell: cellSize(d.innerW),
+    params: p, dims: d, scale, ratio: Math.round(1000 / scale), proj, cell: cellSize(d.innerW, DETAIL_POINTS[p.detail] || DETAIL_POINTS.high),
     groundW: p.groundWidth, groundH: d.innerH / scale, source: waterSource(p.groundWidth),
     inner: toLL(p.shape === 'circle' ? innerPts : densify(innerPts, 16)),
     outer: toLL(p.shape === 'circle' ? outerPts : densify(outerPts, 16)),
