@@ -11,7 +11,8 @@ Die Bibliotheken werden beim Öffnen der Seite über das CDN jsDelivr in festen 
 - opentype.js 1.3.4 (Schrift in Konturen) – MIT License – https://github.com/opentypejs/opentype.js
 - Fira Sans (Bold, ExtraBold) über @fontsource/fira-sans 5.3.1 – SIL Open Font License 1.1 – https://github.com/mozilla/Fira
 
-Übernommener Code in js/lib/ (geo.js, text.js, coast.js, checks.js, b3mf.js, stl.js) stammt aus dem
+Übernommener Code in js/lib/ (geo.js, text.js, coast.js, checks.js, b3mf.js, stl.js, amtlich.js, geodesy.js,
+tiff.js, halter.js) stammt aus dem
 Generator 3D-Shop (github.com/fbw159/Generator_3D-Shop) des 3D-Druckservice Rostock.
 
 Daten: siehe DATENQUELLEN.md.

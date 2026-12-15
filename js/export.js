@@ -68,7 +68,8 @@ function usedFilaments(res) {
 
 export function credits(res) {
   const out = [];
-  if (res.meta.demZoom != null) out.push('Höhendaten: Terrain Tiles (Mapzen, AWS Open Data) – EU-DEM: produced using Copernicus data and information funded by the European Union; SRTM, GMTED2010 und 3DEP courtesy of the U.S. Geological Survey; ETOPO1: U.S. National Oceanic and Atmospheric Administration; weitere Quellen siehe DATENQUELLEN.md');
+  for (const c of (res.meta.demCredits || []).filter(Boolean)) out.push('Höhendaten: ' + c);
+  if ((res.meta.demCredits || []).includes(null)) out.push('Höhendaten: Terrain Tiles (Mapzen, AWS Open Data) – EU-DEM: produced using Copernicus data and information funded by the European Union; SRTM, GMTED2010 und 3DEP courtesy of the U.S. Geological Survey; ETOPO1: U.S. National Oceanic and Atmospheric Administration; weitere Quellen siehe DATENQUELLEN.md');
   if (res.meta.source === 'osm') out.push('Gewässer: © OpenStreetMap-Mitwirkende, verfügbar unter der Open Database License (ODbL), openstreetmap.org/copyright');
   else if (res.meta.source) out.push('Gewässer: Natural Earth (naturalearthdata.com), gemeinfrei');
   return out;
@@ -87,6 +88,19 @@ export function makeProjectFile(res, thumbs = null) {
       parts: res.parts.map((q) => ({ name: q.name, slot: map.get(q.slot), positions: q.arrays.positions, indices: q.arrays.indices })),
     }],
   }];
+  if (res.feet) {
+    // Standfüße auf eigener Platte, liegend (Profil in der Ebene, 16 mm hoch), in Rahmenfarbe
+    const a = res.feet.arrays;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < a.positions.length; i += 3) { x0 = Math.min(x0, a.positions[i]); x1 = Math.max(x1, a.positions[i]); y0 = Math.min(y0, a.positions[i + 1]); y1 = Math.max(y1, a.positions[i + 1]); }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, P = new Float32Array(a.positions);
+    for (let i = 0; i < P.length; i += 3) { P[i] -= cx; P[i + 1] -= cy; }
+    const dy = (y1 - y0) + 12;
+    plates.push({
+      name: 'Standfüße', tower: null,
+      objects: [1, 2].map((n, k) => ({ name: `Standfuß ${n}`, x: 128, y: 128 + (k ? -dy / 2 : dy / 2), parts: [{ name: `Standfuß ${n}`, slot: map.get(p.slots.frame) || 1, positions: P, indices: a.indices }] })),
+    });
+  }
   return writeProject({
     title, plates, thumbs: thumbs ? [thumbs] : null,
     description: `${title} – Maßstab 1:${fmtInt(res.meta.ratio)}, Überhöhung ${Math.round(res.meta.exaggeration)}-fach. ${credits(res).join(' · ')}`,
@@ -104,6 +118,7 @@ export function makeStlZip(res) {
     const f = p.filaments[q.slot - 1];
     files[`${name}__${safeName(q.name)}__F${q.slot}-${safeName(f ? f.label : '')}.stl`] = writeSTL([{ ...q.arrays, offset: [0, 0, 0] }]);
   }
+  if (res.feet) files[`${name}__Standfuss_2x_drucken.stl`] = writeSTL([{ ...res.feet.arrays, offset: [0, 0, 0] }]);
   if (res.parts.length > 1) {
     const u = G.union3(res.parts.map((q) => q.mesh));
     files[`${name}__komplett_einfarbig.stl`] = writeSTL([{ ...G.meshArrays(u), offset: [0, 0, 0] }]);

@@ -1,22 +1,25 @@
 // app.js – Oberfläche: Gebiet wählen, Einstellungen, Daten laden, Rechenprozess, Vorschau, Downloads.
-import { planGeometry, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M, autoFactor, chosenFactor, fmtFactor, FACTOR_CHIPS, AUTO_REAL_KM } from './proj.js';
+import { planGeometry, makeProjection, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M, OFFICIAL_MAX_M, autoFactor, chosenFactor, fmtFactor, FACTOR_CHIPS, AUTO_REAL_KM } from './proj.js';
 import { searchPlaces, parseCoords, fetchDem, chooseZoom, buildQuery, fetchOverpass, parseWater, fetchNaturalEarth, minPerimeter } from './data.js';
+import { candidates as officialCandidates, loadTerrain, makeSampler } from './lib/amtlich.js';
 import { Preview } from './preview.js';
+import { parseGpx, trackStats, trackBbox, statLines, fmtDate } from './gpx.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (v, d = 0) => Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 
 const PRESETS = {
-  zweifarbig: { label: 'Zweifarbig – Weiß, Wasser blau', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 2 } },
-  klassisch: { label: 'Klassisch – Weiß, Blau, Anthrazit-Rahmen', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA'], ['#545454', 'Dunkelgrau', 'PLA']], slots: { land: 1, water: 2, frame: 3, text: 1 } },
-  matt: { label: 'Matt – Elfenbein, Eisblau, Anthrazit', filaments: [['#F2EEE4', 'Elfenbein matt', 'PLA-Matte'], ['#A3D8E1', 'Eisblau matt', 'PLA-Matte'], ['#3B3B3B', 'Anthrazit matt', 'PLA-Matte']], slots: { land: 1, water: 2, frame: 3, text: 1 } },
-  nacht: { label: 'Nacht – Schwarz, Blau, Gold', filaments: [['#000000', 'Schwarz', 'PLA'], ['#0A2989', 'Blau', 'PLA'], ['#E4BD68', 'Gold', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 3 } },
-  einfarbig: { label: 'Einfarbig – nur Relief', filaments: [['#F4F4F4', 'Weiß', 'PLA']], slots: { land: 1, water: 1, frame: 1, text: 1 } },
+  zweifarbig: { label: 'Zweifarbig – Weiß, Wasser blau', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 2, rock: 1, track: 1 } },
+  klassisch: { label: 'Klassisch – Weiß, Blau, Anthrazit-Rahmen', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA'], ['#545454', 'Dunkelgrau', 'PLA']], slots: { land: 1, water: 2, frame: 3, text: 1, rock: 1, track: 1 } },
+  matt: { label: 'Matt – Elfenbein, Eisblau, Anthrazit', filaments: [['#F2EEE4', 'Elfenbein matt', 'PLA-Matte'], ['#A3D8E1', 'Eisblau matt', 'PLA-Matte'], ['#3B3B3B', 'Anthrazit matt', 'PLA-Matte']], slots: { land: 1, water: 2, frame: 3, text: 1, rock: 1, track: 1 } },
+  nacht: { label: 'Nacht – Schwarz, Blau, Gold', filaments: [['#000000', 'Schwarz', 'PLA'], ['#0A2989', 'Blau', 'PLA'], ['#E4BD68', 'Gold', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 3, rock: 1, track: 1 } },
+  einfarbig: { label: 'Einfarbig – nur Relief', filaments: [['#F4F4F4', 'Weiß', 'PLA']], slots: { land: 1, water: 1, frame: 1, text: 1, rock: 1, track: 1 } },
 };
 const KINDS = [['PLA', 'PLA Basic'], ['PLA-Matte', 'PLA Matte'], ['PETG-HF', 'PETG HF']];
-const SLOT_ROWS = [['land', 'Gelände'], ['water', 'Gewässer'], ['frame', 'Rahmen'], ['text', 'Schrift']];
+const SLOT_ROWS = [['land', 'Gelände'], ['water', 'Gewässer'], ['rock', 'Steile Hänge'], ['track', 'GPX-Strecke'], ['frame', 'Rahmen und Füße'], ['text', 'Schrift']];
+const ROLE_COLOR = { rock: ['#8E9089', 'Grau'], track: ['#C12E1F', 'Rot'] };
 
-const S = { params: withDefaults({ pv: 2 }), dem: null, water: null, worker: null, built: null, abort: null, busy: false };
+const S = { params: withDefaults({ pv: 2 }), track: null, dem: null, water: null, worker: null, built: null, abort: null, busy: false };
 S.params.pv = 2;
 try {
   const saved = JSON.parse(localStorage.getItem('topografie.params') || 'null');
@@ -33,7 +36,16 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, att
 const outerPoly = L.polygon([], { color: '#2f6b4f', weight: 1.5, dashArray: '5 5', fill: false, interactive: false }).addTo(map);
 const innerPoly = L.polygon([], { color: '#2f6b4f', weight: 2.5, fillOpacity: 0.08, interactive: false }).addTo(map);
 const cross = L.marker([0, 0], { interactive: false, icon: L.divIcon({ className: '', html: '<div style="width:14px;height:14px;margin:-7px 0 0 -7px;border:2px solid #2f6b4f;border-radius:50%"></div>' }) }).addTo(map);
+const trackLine = L.polyline([], { color: '#C12E1F', weight: 3, opacity: 0.9, interactive: false }).addTo(map);
 let programmatic = false;
+
+/** GPX-Strecke auf der Karte zeigen (nur neu zeichnen, wenn sich etwas geändert hat). */
+function updateTrackLine() {
+  const want = S.params.gpx.enabled && S.track ? S.track : null;
+  if (S._trackDrawn === want) return;
+  S._trackDrawn = want;
+  trackLine.setLatLngs(want ? want.segments.map((seg) => seg.map((pt) => [pt[1], pt[0]])) : []);
+}
 
 function drawArea(fit) {
   const plan = planGeometry(S.params);
@@ -83,6 +95,21 @@ function toUI() {
   reliefUI();
   $('base').value = p.relief.base;
   $('smooth').value = String(p.relief.smooth);
+  $('official').checked = p.relief.official !== false;
+  $('slopeOn').checked = !!p.slope.enabled;
+  $('slopeShare').value = p.slope.share;
+  $('gpxOn').checked = !!p.gpx.enabled;
+  $('gpxStyle').value = p.gpx.style;
+  $('gpxWidth').value = p.gpx.width;
+  $('gpxMarkers').checked = !!p.gpx.markers;
+  $('gpxName').value = p.gpx.name || '';
+  $('gpxDate').value = p.gpx.date || '';
+  $('gsDist').checked = !!p.gpx.backStats.dist;
+  $('gsElev').checked = !!p.gpx.backStats.elev;
+  $('gsTime').checked = !!p.gpx.backStats.time;
+  $('gsDate').checked = !!p.gpx.backStats.date;
+  $('keyOn').checked = !!p.mount.keyholes;
+  $('feetOn').checked = !!p.mount.feet;
   $('wSea').checked = p.water.sea;
   $('wLakes').checked = p.water.lakes;
   $('wRivers').value = p.water.rivers;
@@ -98,6 +125,7 @@ function toUI() {
   $('font').value = p.text.font;
   $('backOn').checked = p.back.enabled;
   $('backCustom').value = p.back.custom;
+  extrasUI();
   renderFilaments();
   summaries();
 }
@@ -117,6 +145,18 @@ function fromUI() {
   p.relief.factor = num('reliefF', 0.5, 2000, 1);
   p.relief.base = num('base', 1.2, 6, 2);
   p.relief.smooth = +$('smooth').value;
+  p.relief.official = $('official').checked;
+  p.slope.enabled = $('slopeOn').checked;
+  p.slope.share = num('slopeShare', 5, 60, 30);
+  p.gpx.enabled = $('gpxOn').checked;
+  p.gpx.style = $('gpxStyle').value;
+  p.gpx.width = num('gpxWidth', 0.8, 3, 1.2);
+  p.gpx.markers = $('gpxMarkers').checked;
+  p.gpx.name = $('gpxName').value.trim();
+  p.gpx.date = $('gpxDate').value.trim();
+  p.gpx.backStats = { dist: $('gsDist').checked, elev: $('gsElev').checked, time: $('gsTime').checked, date: $('gsDate').checked };
+  p.mount.keyholes = $('keyOn').checked;
+  p.mount.feet = $('feetOn').checked;
   p.water.sea = $('wSea').checked;
   p.water.lakes = $('wLakes').checked;
   p.water.rivers = $('wRivers').value;
@@ -137,10 +177,97 @@ function changed() {
   try { localStorage.setItem('topografie.params', JSON.stringify(S.params)); } catch (e) { /* egal */ }
   $('lblHeight').hidden = S.params.shape !== 'rect';
   reliefUI();
+  extrasUI();
   $('lblStreams').hidden = S.params.groundWidth > OSM_MAX_M;
   drawArea(false);
   summaries();
   if (S.built) $('stale').hidden = JSON.stringify(S.built.params) === JSON.stringify(S.params);
+}
+
+/** Hangneigung, GPX und Halterung: Sichtbarkeit und Hinweise */
+function extrasUI() {
+  const p = S.params;
+  $('lblSlope').hidden = !p.slope.enabled;
+  $('slopeShareV').textContent = `${p.slope.share} % der Landfläche`;
+  for (const id of ['gpxStyle', 'gpxWidth', 'gpxMarkers', 'gpxName', 'gpxDate', 'gsDist', 'gsElev', 'gsTime', 'gsDate', 'gpxFit']) $(id).disabled = !p.gpx.enabled;
+  $('gpxFit').disabled = !S.track;
+  gpxInfo();
+  updateTrackLine();
+  const mi = [];
+  if (p.mount.feet && p.shape === 'circle') mi.push('Standfüße gibt es nur für eckige Formen – beim Kreis bitte die Schlüssellöcher nehmen.');
+  if ((p.mount.feet || p.mount.keyholes) && !p.frame.enabled) mi.push('Schlüssellöcher und Standfüße brauchen den Rahmen.');
+  if (p.mount.keyholes && (p.shape === 'circle' || p.shape === 'hex') && p.frame.width < 14) mi.push(`Beim ${p.shape === 'circle' ? 'Kreis' : 'Sechseck'} passen Schlüssellöcher erst ab etwa 14 mm Rahmenbreite (jetzt ${fmt(p.frame.width, 1)} mm).`);
+  $('mountInfo').textContent = mi.join(' ') || 'Schlüssellöcher: zwei oben links und rechts im Rahmen, Schraubenkopf bis 8 mm. Standfüße: Karte steht 12° nach hinten geneigt; neben dem unteren Text bleibt Platz für die Füße.';
+}
+
+function gpxInfo() {
+  const t = S.track;
+  if (!t) { $('gpxInfo').textContent = 'Noch keine Datei geladen. Die Datei bleibt im Browser.'; return; }
+  const st = trackStats(t);
+  const p = S.params;
+  const lines = statLines(st, { dist: true, elev: true, time: true, date: true }, { name: p.gpx.name || t.name, date: p.gpx.date });
+  const extra = [];
+  if (!t.hasTime) extra.push('ohne Uhrzeiten – Dauer und Tempo entfallen');
+  if (!t.hasEle) extra.push('ohne Höhen – Höhenmeter kommen aus dem Geländemodell');
+  $('gpxInfo').textContent = `${t.name || 'Strecke'}: ${fmtInt(t.points)} Punkte. ${lines.join(' · ')}${extra.length ? ` (${extra.join('; ')})` : ''}`;
+}
+
+/** Eigene Farbe für eine Rolle (steile Hänge, Strecke): fehlt sie, ein Filament ergänzen. */
+function ensureRoleColor(role) {
+  const p = S.params;
+  const taken = new Set([p.slots.land, ...(role === 'track' ? [p.slots.water] : [])]);
+  if (!taken.has(p.slots[role]) && p.slots[role] <= p.filaments.length) return;
+  if (p.filaments.length < 4) {
+    const [color, label] = ROLE_COLOR[role];
+    p.filaments.push({ color, label, kind: p.filaments[0].kind || 'PLA' });
+    p.slots[role] = p.filaments.length;
+  } else {
+    const free = p.filaments.map((_, i) => i + 1).find((i) => !taken.has(i));
+    if (free) p.slots[role] = free;
+  }
+  $('preset').value = '';
+  renderFilaments();
+}
+
+async function loadGpx(file) {
+  try {
+    const t = parseGpx(await file.text());
+    S.track = t;
+    const p = S.params;
+    p.gpx.enabled = true;
+    if (!p.gpx.name || p.gpx.name === (S.trackName || '')) p.gpx.name = t.name || file.name.replace(/\.gpx$/i, '');
+    S.trackName = p.gpx.name;
+    if (t.start && !p.gpx.date) p.gpx.date = fmtDate(t.start);
+    if (p.gpx.style === 'color') ensureRoleColor('track');
+    toUI();
+    fitToTrack();
+  } catch (e) {
+    $('gpxInfo').textContent = 'GPX-Datei nicht lesbar: ' + e.message;
+  }
+  $('gpxFile').value = '';
+}
+
+/** Ausschnitt so legen, dass die Strecke mit etwas Rand ganz hineinpasst. */
+function fitToTrack() {
+  if (!S.track) return;
+  const [s0, w0, n0, e0] = trackBbox(S.track);
+  const pr = makeProjection((s0 + n0) / 2, (w0 + e0) / 2, 1);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const seg of S.track.segments) for (const pt of seg) {
+    const [x, y] = pr.toM(pt[1], pt[0]);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  const [lat, lon] = pr.fromM((x0 + x1) / 2, (y0 + y1) / 2);
+  S.params.center = { lat: +lat.toFixed(5), lon: +lon.toFixed(5) };
+  const plan = planGeometry(S.params);
+  const ratio = plan.dims.innerH / plan.dims.innerW;
+  let km = (Math.max(x1 - x0, (y1 - y0) / ratio) * 1.18) / 1000;
+  if (S.params.shape === 'circle' || S.params.shape === 'hex') km *= 1.15;
+  km = Math.max(1, km < 10 ? +km.toFixed(1) : km < 100 ? Math.round(km) : Math.round(km / 10) * 10);
+  $('km').value = km;
+  $('kmRange').value = kmToRange(km);
+  changed();
+  drawArea(true);
 }
 
 /** Schritt Relief: Modus, Schnellwahl, Hinweis (mm je 1.000 m Höhenunterschied) */
@@ -174,8 +301,20 @@ function reliefUI() {
   }
 }
 
+function officialInfo(plan) {
+  const p = S.params;
+  const all = officialCandidates(plan.bbox);
+  let t;
+  if (!p.relief.official) t = 'Aus: Höhen aus den Terrain Tiles.';
+  else if (p.groundWidth > OFFICIAL_MAX_M) t = `Erst bis ${OFFICIAL_MAX_M / 1000} km Kartenbreite – darüber sind die Terrain Tiles fein genug.`;
+  else if (!all.length) t = 'Für diesen Ort gibt es keine angebundenen amtlichen Daten – Höhen aus den Terrain Tiles.';
+  else t = `Wird genutzt: ${all.map((s) => `${s.country} (${s.res} m)`).join(', ')}. Lücken füllen die Terrain Tiles.`;
+  $('officialInfo').textContent = t;
+}
+
 function updateInfo(plan) {
   const p = S.params;
+  officialInfo(plan);
   const src = plan.source === 'osm' ? 'OpenStreetMap' : plan.source === 'ne10' ? 'Natural Earth (1:10 Mio.)' : 'Natural Earth (1:50 Mio.)';
   const cellM = plan.cell / plan.scale;
   const z = chooseZoom(plan.bbox, cellM);
@@ -192,6 +331,7 @@ function summaries() {
   set(4, [p.water.sea && 'Meer', p.water.lakes && 'Seen', p.water.rivers !== 'off' && (p.water.rivers === 'color' ? 'Flüsse' : 'Flüsse eingetieft')].filter(Boolean).join(', ') || 'keine');
   set(5, p.frame.enabled ? [p.text.top, p.text.bottom].filter((s) => s && s.trim()).join(' / ') || 'Rahmen ohne Text' : 'ohne Rahmen');
   set(6, p.filaments.map((f) => f.label).join(', '));
+  set(7, p.gpx.enabled ? (S.track ? `${p.gpx.name || 'Strecke'} · ${{ color: 'farbig', raise: 'erhaben', carve: 'eingetieft' }[p.gpx.style]}` : 'keine Datei') : 'aus');
 }
 
 // Filamente und Zuordnung
@@ -335,12 +475,33 @@ function setBusy(on) {
 const covers = (have, need) => have && have[0] <= need[0] && have[1] <= need[1] && have[2] >= need[2] && have[3] >= need[3];
 const expand = (b, f) => { const dl = (b[3] - b[1]) * f, dn = (b[2] - b[0]) * f; return [Math.max(-85, b[0] - dn), b[1] - dl, Math.min(85, b[2] + dn), b[3] + dl]; };
 
+/** Amtliche Geländemodelle, die für den Ausschnitt in Frage kommen (leer = Terrain Tiles). */
+function officialFor(plan) {
+  const p = S.params;
+  if (!p.relief.official || p.groundWidth > OFFICIAL_MAX_M) return [];
+  return officialCandidates(plan.bbox);
+}
+
 async function ensureDem(plan, signal) {
   const cellM = plan.cell / plan.scale;
+  const off = officialFor(plan);
+  const key = off.length ? 'amtlich:' + off.map((s) => s.id).join('+') : 'tiles';
   const z = chooseZoom(plan.bbox, cellM);
-  if (S.dem && covers(S.dem.bbox, plan.bbox) && S.dem.z >= z) return S.dem;
+  if (S.dem && S.demKey === key && covers(S.dem.bbox, plan.bbox) && (off.length ? S.demCellM <= cellM * 1.01 : S.dem.z >= z)) return S.dem;
   busy('Höhendaten laden …', 0.02);
-  S.dem = await fetchDem(expand(plan.bbox, 0.03), cellM, { signal, onProgress: (f) => busy(`Höhendaten laden … ${Math.round(f * 100)} %`, 0.02 + f * 0.2) });
+  const tiles = () => fetchDem(expand(plan.bbox, 0.03), cellM, { signal, onProgress: (f) => busy(`Höhendaten laden … ${Math.round(f * 100)} %`, 0.02 + f * 0.2) });
+  let dem = null;
+  S.demWarnings = [];
+  if (off.length) {
+    dem = await loadTerrain(expand(plan.bbox, 0.03), cellM, {
+      signal, makeSampler, fallback: tiles,
+      onProgress: (t, f) => busy(t, Math.min(0.22, f || 0.1)),
+      onWarn: (t) => S.demWarnings.push(t),
+    });
+  }
+  if (!dem) dem = await tiles();
+  dem.bbox = expand(plan.bbox, 0.03);
+  S.dem = dem; S.demKey = key; S.demCellM = cellM;
   return S.dem;
 }
 
@@ -399,9 +560,11 @@ async function build() {
     busy('Modell rechnen …', 0.3);
     if (S.worker) S.worker.terminate();
     S.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-    const demCopy = { ...dem, data: dem.data.slice() };
     const t0 = performance.now();
-    const res = await runWorker({ type: 'build', params: JSON.parse(JSON.stringify(S.params)), dem: demCopy, water }, [demCopy.data.buffer], (m) => busy(`${m.step} …`, 0.3 + m.frac * 0.68));
+    if (S.params.gpx.enabled && !S.track) throw new Error('Strecke (GPX) ist eingeschaltet, aber es ist keine GPX-Datei geladen.');
+    const track = S.params.gpx.enabled ? S.track : null;
+    const res = await runWorker({ type: 'build', params: JSON.parse(JSON.stringify(S.params)), dem, water, track }, [], (m) => busy(`${m.step} …`, 0.3 + m.frac * 0.68));
+    res.warnings = [...(S.demWarnings || []).map((w) => 'Amtliches Gelände nicht genutzt – ' + w), ...res.warnings];
     S.built = { ...res, params: JSON.parse(JSON.stringify(S.params)), ms: performance.now() - t0 };
     showResult();
     S.preview.show(res.meshes, S.params.filaments.map((f) => f.color));
@@ -435,6 +598,9 @@ function showResult() {
   add('Überhöhung', `${fmtFactor(m.exaggeration)}${m.reliefMode === 'auto' ? ' (automatisch)' : ''} · Relief ${fmt(m.reliefMM, 1)} mm`);
   add('Gelände', `${fmtInt(m.lo)} bis ${fmtInt(m.hi)} m${m.sea ? ' (Meer = 0 m)' : ''}`);
   add('Gewässer', [m.sea && 'Meer', m.lakes && `${m.lakes} Seen (${m.flatLakes} eben)`, m.rivers && 'Flüsse'].filter(Boolean).join(', ') || 'keine');
+  if (m.slope) add('Steile Hänge', `${m.slope.share} % der Landfläche, ab ${fmt(m.slope.modelDeg, 1)}° im Modell (${fmt(m.slope.realDeg, 1)}° in der Natur)`);
+  if (m.gpx) add('Strecke', `${fmt(m.gpx.distKm, m.gpx.distKm < 100 ? 1 : 0)} km${m.gpx.up != null ? `, ${fmtInt(m.gpx.up)} m bergauf` : ''}${m.gpx.durationS ? `, ${fmt(m.gpx.durationS / 3600, 1)} h` : ''} · ${{ color: 'farbig', raise: 'erhaben', carve: 'eingetieft' }[m.gpxStyle]}`);
+  if (m.keyholes || m.feet) add('Halterung', [m.keyholes && `${m.keyholes} Schlüssellöcher (Rahmen ${fmt(m.frameZ, 1)} mm)`, m.feet && '2 Standfüße auf Platte 2'].filter(Boolean).join(', '));
   add('Material', `ca. ${fmt(r.material_g)} g${r.tower_g ? ` (davon Turm ${fmt(r.tower_g)} g, Spülen ${fmt(r.purge_g)} g)` : ''}`);
   add('Druckzeit', `ca. ${Math.floor(r.time_s / 3600)} h ${Math.round((r.time_s % 3600) / 60)} min`);
   add('Farbwechsel', fmt(r.swaps));
@@ -444,7 +610,8 @@ function showResult() {
   ul.innerHTML = '';
   for (const w of [...b.warnings, ...r.issues.map((x) => 'Prüfung: ' + x)]) { const li = document.createElement('li'); li.textContent = w; ul.appendChild(li); }
   const cr = [];
-  cr.push('Höhendaten: Terrain Tiles (Mapzen, AWS Open Data). Europe terrain data produced using Copernicus data and information funded by the European Union – EU-DEM layers. SRTM, GMTED2010 and 3DEP terrain data courtesy of the U.S. Geological Survey. Global ETOPO1 terrain data: U.S. National Oceanic and Atmospheric Administration. (Weitere Länder: DATENQUELLEN.md)');
+  for (const c of (m.demCredits || []).filter(Boolean)) cr.push('Höhendaten: ' + c);
+  if ((m.demCredits || [null]).includes(null)) cr.push('Höhendaten: Terrain Tiles (Mapzen, AWS Open Data). Europe terrain data produced using Copernicus data and information funded by the European Union – EU-DEM layers. SRTM, GMTED2010 and 3DEP terrain data courtesy of the U.S. Geological Survey. Global ETOPO1 terrain data: U.S. National Oceanic and Atmospheric Administration. (Weitere Länder: DATENQUELLEN.md)');
   if (m.source === 'osm') cr.push('Gewässer: © OpenStreetMap-Mitwirkende, verfügbar unter der Open Database License (ODbL), openstreetmap.org/copyright');
   else if (m.source) cr.push('Gewässer: Natural Earth (naturalearthdata.com), gemeinfrei');
   $('credits').textContent = cr.join('\n');
@@ -519,9 +686,15 @@ function wire() {
     $('preset').value = '';
     renderFilaments(); changed();
   };
-  for (const id of ['name', 'width', 'height', 'reliefF', 'base', 'smooth', 'wSea', 'wLakes', 'wRivers', 'wRiverW', 'wStreams', 'frameOn', 'frameW', 'frameH', 'textTop', 'textBottom', 'font', 'backOn', 'backCustom']) {
+  for (const id of ['name', 'width', 'height', 'reliefF', 'base', 'smooth', 'official', 'slopeOn', 'slopeShare', 'gpxOn', 'gpxStyle', 'gpxWidth', 'gpxMarkers', 'gpxName', 'gpxDate', 'gsDist', 'gsElev', 'gsTime', 'gsDate', 'keyOn', 'feetOn', 'wSea', 'wLakes', 'wRivers', 'wRiverW', 'wStreams', 'frameOn', 'frameW', 'frameH', 'textTop', 'textBottom', 'font', 'backOn', 'backCustom']) {
     $(id).addEventListener('change', () => { changed(); if (['width', 'height', 'frameOn', 'frameW'].includes(id)) drawArea(true); });
   }
+  $('slopeOn').addEventListener('change', () => { if ($('slopeOn').checked) { S.params.slope.enabled = true; ensureRoleColor('rock'); } });
+  $('slopeShare').oninput = () => { S.params.slope.share = +$('slopeShare').value; extrasUI(); };
+  $('gpxFile').onchange = () => { const f = $('gpxFile').files[0]; if (f) loadGpx(f); };
+  $('gpxFit').onclick = fitToTrack;
+  $('gpxOn').addEventListener('change', () => { if ($('gpxOn').checked && $('gpxStyle').value === 'color') { S.params.gpx.enabled = true; ensureRoleColor('track'); } });
+  $('gpxStyle').addEventListener('change', () => { if ($('gpxStyle').value === 'color') ensureRoleColor('track'); });
   $('btnBuild').onclick = build;
   $('btnCancel').onclick = cancel;
   $('dl3mf').onclick = () => exportFile('3mf');
@@ -530,7 +703,7 @@ function wire() {
   for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
   $('btnSave').onclick = () => {
     fromUI();
-    const txt = JSON.stringify({ generator: 'Topografie-Generator', version: VERSION, saved: new Date().toISOString(), params: S.params }, null, 2);
+    const txt = JSON.stringify({ generator: 'Topografie-Generator', version: VERSION, saved: new Date().toISOString(), params: S.params, track: S.params.gpx.enabled ? S.track : null });
     download(new TextEncoder().encode(txt), `Topografie_${safeName(S.params.name)}_Einstellungen.json`, 'application/json');
   };
   $('fileLoad').onchange = async () => {
@@ -538,7 +711,8 @@ function wire() {
     if (!f) return;
     try {
       const j = JSON.parse(await f.text());
-      S.params = withDefaults(j.params || j);
+      S.params = withDefaults({ ...(j.params || j), pv: 2 });
+      S.track = j.track || null;
       toUI();
       drawArea(true);
     } catch (e) {

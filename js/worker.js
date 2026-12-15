@@ -30,7 +30,7 @@ self.onmessage = async (ev) => {
   try {
     await init();
     if (msg.type === 'build') {
-      result = buildModel(msg.params, msg.dem, msg.water, (step, frac) => post({ type: 'progress', step, frac }));
+      result = buildModel(msg.params, msg.dem, msg.water, (step, frac) => post({ type: 'progress', step, frac }), msg.track || null);
       post({ type: 'progress', step: 'Prüfen', frac: 0.95 });
       report = makeReport(result);
       const meshes = [], transfer = [];
@@ -39,7 +39,9 @@ self.onmessage = async (ev) => {
         transfer.push(positions.buffer, indices.buffer);
         meshes.push({ key: q.key, name: q.name, slot: q.slot, positions, indices });
       }
-      post({ type: 'built', meshes, meta: result.meta, report, warnings: result.warnings, place: result.place, towerPos: result.towerPos, primeTower: result.primeTower }, transfer);
+      let feet = null;
+      if (result.feet) feet = { positions: result.feet.arrays.positions.slice(), indices: result.feet.arrays.indices.slice(), slot: result.params.slots.frame };
+      post({ type: 'built', meshes, feet, meta: result.meta, report, warnings: result.warnings, place: result.place, towerPos: result.towerPos, primeTower: result.primeTower }, transfer);
     } else if (msg.type === 'export3mf') {
       const r = makeProjectFile(result, msg.thumbs || null);
       post({ type: 'file', id: msg.id, bytes: r.bytes }, [r.bytes.buffer]);

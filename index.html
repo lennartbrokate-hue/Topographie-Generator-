@@ -62,6 +62,10 @@
       <label>Sockel <span class="row"><input id="base" type="number" min="1.2" max="6" step="0.2" class="num"><span class="unit">mm</span></span></label>
       <label>Glättung <select id="smooth"><option value="0">aus</option><option value="1">leicht</option><option value="2">stark</option></select></label>
     </div>
+    <label class="check"><input id="slopeOn" type="checkbox"> Steile Hänge in eigener Farbe (z. B. grau wie Fels)</label>
+    <label id="lblSlope">Anteil steiles Gelände <span class="row"><input id="slopeShare" type="range" min="5" max="60" step="1"><span class="unit" id="slopeShareV"></span></span></label>
+    <label class="check"><input id="official" type="checkbox"> Amtliche Höhendaten (Laserscan) bei Ausschnitten bis 25 km</label>
+    <p class="hint" id="officialInfo"></p>
     <p class="hint" id="reliefInfo"></p>
   </details>
 
@@ -74,7 +78,26 @@
     <p class="hint" id="waterInfo"></p>
   </details>
 
-  <details id="st5"><summary><b>5</b> Rahmen und Schrift <small data-sum="5"></small></summary>
+  <details id="stG"><summary><b>5</b> Strecke (GPX) <small data-sum="7"></small></summary>
+    <label class="check"><input id="gpxOn" type="checkbox"> Eigene Strecke auf der Karte zeigen</label>
+    <div class="chips"><label class="btnlike">GPX-Datei laden<input id="gpxFile" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" hidden></label><button id="gpxFit">Ausschnitt an Strecke anpassen</button></div>
+    <p class="hint" id="gpxInfo">Noch keine Datei geladen. Die Datei bleibt im Browser.</p>
+    <label>Darstellung <select id="gpxStyle"><option value="color">farbig (eigene Farbe, erhaben)</option><option value="raise">erhaben in Landfarbe</option><option value="carve">eingetieft in Landfarbe</option></select></label>
+    <div class="row">
+      <label>Linienbreite <span class="row"><input id="gpxWidth" type="number" min="0.8" max="3" step="0.1" class="num"><span class="unit">mm</span></span></label>
+      <label class="check"><input id="gpxMarkers" type="checkbox"> Start ● und Ziel ■</label>
+    </div>
+    <label>Tourname<input id="gpxName" type="text" maxlength="40"></label>
+    <label>Datum<input id="gpxDate" type="text" maxlength="20" placeholder="aus der Datei"></label>
+    <label>Auf die Rückseite</label>
+    <label class="check"><input id="gsDist" type="checkbox"> Strecke in km</label>
+    <label class="check"><input id="gsElev" type="checkbox"> Höhenmeter bergauf und bergab, höchster Punkt</label>
+    <label class="check"><input id="gsTime" type="checkbox"> Dauer, Ø- und Höchstgeschwindigkeit (nur mit Uhrzeiten)</label>
+    <label class="check"><input id="gsDate" type="checkbox"> Tourname und Datum</label>
+    <p class="hint">Farbig und erhaben kosten am Hang einen Farbwechsel je Schicht; eingetieft und erhaben in Landfarbe keinen.</p>
+  </details>
+
+  <details id="st5"><summary><b>6</b> Rahmen und Schrift <small data-sum="5"></small></summary>
     <label class="check"><input id="frameOn" type="checkbox"> Rahmen</label>
     <div class="row">
       <label>Breite <span class="row"><input id="frameW" type="number" min="6" max="24" step="0.5" class="num"><span class="unit">mm</span></span></label>
@@ -84,16 +107,20 @@
     <label>Text unten<input id="textBottom" type="text" maxlength="60"></label>
     <div class="chips"><button id="btnCoords">Koordinaten unten einsetzen</button></div>
     <label>Schrift <select id="font"><option value="fira-xb">Fira Sans ExtraBold</option><option value="fira-b">Fira Sans Bold</option></select></label>
+    <label>Aufhängen und Aufstellen</label>
+    <label class="check"><input id="keyOn" type="checkbox"> Zwei Schlüssellöcher hinten (Rahmen wird dafür mind. 7 mm hoch)</label>
+    <label class="check"><input id="feetOn" type="checkbox"> Zwei Standfüße (eigene Platte, nur eckige Formen)</label>
+    <p class="hint" id="mountInfo">Schlüssellöcher brauchen beim Kreis und Sechseck etwa 14 mm Rahmenbreite. Neben dem unteren Text bleibt Platz für die Füße.</p>
     <label class="check"><input id="backOn" type="checkbox"> Rückseite: Quellenhinweis, Maßstab, Koordinaten einprägen</label>
     <label>Eigene Zeile auf der Rückseite<input id="backCustom" type="text" maxlength="60" placeholder="z. B. Name und Kurzanschrift (Herstellerangabe)"></label>
   </details>
 
-  <details id="st6"><summary><b>6</b> Farben <small data-sum="6"></small></summary>
+  <details id="st6"><summary><b>7</b> Farben <small data-sum="6"></small></summary>
     <label>Vorlage <select id="preset"></select></label>
     <table id="fils"></table>
     <div class="chips"><button id="btnAddFil">Filament hinzufügen</button></div>
     <table id="slots"></table>
-    <p class="hint">Gewässer in eigener Farbe kosten Farbwechsel: Meer und Seen wenige, Flüsse am Hang einen je Schicht. Wasserfarbe = Landfarbe druckt einfarbig.</p>
+    <p class="hint">Eigene Farben kosten Farbwechsel: Meer und Seen wenige, Flüsse, steile Hänge und eine farbige Strecke am Hang einen je Schicht. Gleiche Farbe wie das Gelände = keine Wechsel.</p>
   </details>
 
   <div id="actions">

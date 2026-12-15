@@ -1,6 +1,6 @@
 # Browser-Test ohne Internet: Playwright mit Chrome, alle externen Dienste nachgebildet
 # (CDN aus node_modules, Höhenkacheln künstlich, Overpass und Natural Earth aus Testdaten).
-# Aufruf: python3 test/browser_test.py [szenario]   (szenario: gebirge | real | europa | kreis)
+# Aufruf: python3 test/browser_test.py [szenario]   (szenario: gebirge | real | amtlich | v2 | europa | kreis)
 import io, json, math, os, re, sys, threading, time, http.server, socketserver, functools
 import numpy as np
 from PIL import Image
@@ -31,6 +31,18 @@ def tile_png(z, x, y):
     r = np.floor(h / 256); g = np.floor(h - r * 256); b = np.floor((h - np.floor(h)) * 256)
     img = np.stack([r, g, b], -1).astype(np.uint8)
     bio = io.BytesIO(); Image.fromarray(img, 'RGB').save(bio, 'PNG'); return bio.getvalue()
+
+def dgm5_png(z, x, y):
+    # basemap.de DGM5: 512er-Kacheln, Mapbox-Kodierung (-10000 + code * 0,1)
+    n = 2 ** z
+    px = (x * 512 + np.arange(512) + 0.5) / (512 * n)
+    py = (y * 512 + np.arange(512) + 0.5) / (512 * n)
+    lon = px * 360 - 180
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * py))))
+    LON, LAT = np.meshgrid(lon, lat)
+    code = np.round((elev(LAT, LON) + 3 + 10000) * 10).astype(np.int64)
+    img = np.stack([(code >> 16) & 255, (code >> 8) & 255, code & 255, np.full_like(code, 255)], -1).astype(np.uint8)
+    bio = io.BytesIO(); Image.fromarray(img, 'RGBA').save(bio, 'PNG'); return bio.getvalue()
 
 def overpass_json():
     # Testgewässer um den Harz: See (Weg), See (Relation mit Insel), Fluss, keine Küste
@@ -90,6 +102,10 @@ def route(r):
     if m:
         stats['tiles'] += 1
         return r.fulfill(status=200, body=tile_png(*map(int, m.groups())), headers={'content-type': 'image/png', 'access-control-allow-origin': '*'})
+    m = re.match(r'https://sg\.geodatenzentrum\.de/gdz_basemapde_3d_gelaende/dgm5_rgb_tiles/(\d+)/(\d+)/(\d+)\.png', url)
+    if m:
+        stats['dgm5'] = stats.get('dgm5', 0) + 1
+        return r.fulfill(status=200, body=dgm5_png(*map(int, m.groups())), headers={'content-type': 'image/png', 'access-control-allow-origin': '*'})
     if 'overpass' in url or 'kumi.systems' in url or 'mail.ru' in url:
         stats['overpass'] += 1
         return r.fulfill(status=200, body=json.dumps(overpass_json()), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
@@ -125,6 +141,30 @@ def main():
             page.wait_for_selector('#results li'); page.click('#results li')
             page.fill('#km', '60'); page.dispatch_event('#km', 'change')
             page.click('#st3 summary'); page.click('#factorChips button[data-f="1"]')
+        elif SZ == 'amtlich':
+            page.fill('#q', 'Harz'); page.click('#btnSearch')
+            page.wait_for_selector('#results li'); page.click('#results li')
+            page.fill('#km', '12'); page.dispatch_event('#km', 'change')
+            page.click('#st3 summary')
+        elif SZ == 'v2':
+            # Version 2: GPX-Strecke (farbig), steile Hänge, Schlüssellöcher, Standfüße
+            gpx = os.path.join(OUT, 'testrunde.gpx')
+            pts = []
+            for k in range(0, 361, 2):
+                a = math.radians(k)
+                lat = 51.79 + 0.05 * math.sin(a); lon = 10.60 + 0.09 * math.cos(a)
+                ele = float(elev(np.array(lat), np.array(lon)))
+                t = 1786784400 + k * 20
+                pts.append(f'<trkpt lat="{lat:.6f}" lon="{lon:.6f}"><ele>{ele:.1f}</ele><time>{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))}</time></trkpt>')
+            open(gpx, 'w').write('<?xml version="1.0"?><gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Brockenrunde</name><trkseg>' + ''.join(pts) + '</trkseg></trk></gpx>')
+            page.fill('#q', 'Harz'); page.click('#btnSearch')
+            page.wait_for_selector('#results li'); page.click('#results li')
+            page.click('#stG summary')
+            page.set_input_files('#gpxFile', gpx)
+            page.wait_for_function("document.getElementById('gpxInfo').textContent.includes('Brockenrunde')")
+            page.click('#st3 summary'); page.check('#slopeOn')
+            page.click('#st5 summary'); page.check('#keyOn'); page.check('#feetOn')
+            page.fill('#textBottom', 'HARZ 2026'); page.dispatch_event('#textBottom', 'change')
         elif SZ == 'europa':
             page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 50.5, lon: 12.0 }; }""")
             page.click('#kmPresets button[data-km="4000"]')
@@ -143,6 +183,7 @@ def main():
         err = page.text_content('#err') if page.is_visible('#err') else ''
         stats_txt = page.inner_text('#stats') if page.is_visible('#out') else ''
         warns = page.inner_text('#warns') if page.is_visible('#out') else ''
+        credits = page.text_content('#credits') or ''
         time.sleep(1.0)
         page.screenshot(path=f'{OUT}/ui_{SZ}_3d.png')
         files = {}
@@ -155,7 +196,8 @@ def main():
                 files[name] = os.path.getsize(path)
         page.click('.tabs button[data-tab="map"]'); time.sleep(0.5)
         page.screenshot(path=f'{OUT}/ui_{SZ}_karte.png')
-        print(json.dumps({'szenario': SZ, 'sekunden': round(dt, 1), 'fehler': err, 'dateien': files, 'stats': stats_txt, 'hinweise': warns, 'abrufe': {k: v for k, v in stats.items() if k != 'missing'}, 'fehlend': stats['missing'][:8], 'konsole': [l for l in logs if 'error' in l.lower()][:10]}, ensure_ascii=False, indent=1))
+        gpxinfo = page.text_content('#gpxInfo') or ''
+        print(json.dumps({'gpx': gpxinfo[:220], 'szenario': SZ, 'sekunden': round(dt, 1), 'fehler': err, 'dateien': files, 'stats': stats_txt, 'hinweise': warns, 'quellen': credits[:200], 'abrufe': {k: v for k, v in stats.items() if k != 'missing'}, 'fehlend': stats['missing'][:8], 'konsole': [l for l in logs if 'error' in l.lower()][:10]}, ensure_ascii=False, indent=1))
         b.close()
     httpd.shutdown()
 

@@ -13,8 +13,11 @@
 import * as G from './lib/geo.js';
 import { textStraight, textArc, hasFont } from './lib/text.js';
 import { coastWater } from './lib/coast.js';
+import { makeSampler } from './lib/amtlich.js';
 import { swapEstimate, towerEstimate, flushMatrix, BED, EXCLUDE } from './lib/checks.js';
 import { planGeometry, fmtCoord, fmtInt, VERSION, chosenFactor, fmtFactor } from './proj.js';
+import { KEYHOLE, keyholeProfile, footProfile, FOOT } from './lib/halter.js';
+import { trackStats, statLines } from './gpx.js';
 
 export { VERSION };
 const ZU = G.ZU;
@@ -23,6 +26,8 @@ const DW = 0.4; // Wasserflächen liegen so viel tiefer als das Land daneben (mm
 const TW = 0.6; // Dicke der farbigen Wasserschicht (mm)
 const TEXT_T = 0.6; // Schrift auf dem Rahmen (mm)
 const BACK_T = 0.6; // Rückseitenschrift eingeprägt (mm)
+const RIB = 0.6; // GPX-Strecke erhaben bzw. eingetieft (mm)
+const KEY_MIN_FRAME = 7.0; // Rahmenhöhe für Schlüssellöcher (Kanal 4,8 mm + 1,6 mm Decke + Rand)
 const D2R = Math.PI / 180;
 
 export const TERRAIN_BACK = ['Höhen: Terrain Tiles (Mapzen) – EU-DEM (Copernicus),', 'SRTM, GMTED2010 (USGS), ETOPO1 (NOAA) u. a.'];
@@ -31,24 +36,6 @@ export const SOURCE_BACK = { osm: 'Gewässer © OpenStreetMap-Mitwirkende (ODbL)
 // ---------------------------------------------------------------------------
 // Höhendaten
 // ---------------------------------------------------------------------------
-/** Abtaster für ein Mercator-Raster { z, px0, py0, w, h, data } (Pixelmitten). */
-export function makeDemSampler(dem) {
-  const n = 256 * 2 ** dem.z;
-  const { w, h, data } = dem;
-  return (lat, lon) => {
-    const s = Math.sin(Math.max(-85.05, Math.min(85.05, lat)) * D2R);
-    const fx = ((lon + 180) / 360) * n - dem.px0 - 0.5;
-    const fy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n - dem.py0 - 0.5;
-    const x = Math.min(w - 1.0001, Math.max(0, fx)), y = Math.min(h - 1.0001, Math.max(0, fy));
-    const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, q = j * w + i;
-    const a = data[q], b = data[q + 1], c = data[q + w], d = data[q + w + 1];
-    if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d)) return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
-    let sw = 0, sv = 0;
-    for (const [val, wt] of [[a, (1 - u) * (1 - v)], [b, u * (1 - v)], [c, (1 - u) * v], [d, u * v]]) if (Number.isFinite(val)) { sv += val * wt; sw += wt; }
-    return sw > 0 ? sv / sw : NaN;
-  };
-}
-
 function fillGaps(v, nx, ny) {
   let missing = 0;
   for (let i = 0; i < v.length; i++) if (!Number.isFinite(v[i])) missing++;
@@ -104,9 +91,17 @@ function signedArea(r) {
   return a / 2;
 }
 
-/** Douglas-Peucker (Punkte in mm). */
+/** Douglas-Peucker (Punkte in mm). Fallen Anfang und Ende zusammen (Rundtour), wird am
+ *  entferntesten Punkt geteilt – sonst bliebe nur die Strecke zwischen zwei gleichen Punkten. */
 function simplifyLine(pts, tol) {
   if (pts.length <= 2) return pts;
+  const f = pts[0], l = pts[pts.length - 1];
+  if (Math.hypot(l[0] - f[0], l[1] - f[1]) < Math.max(tol, 1e-6) && pts.length > 3) {
+    let k = 1, bd = -1;
+    for (let i = 1; i < pts.length - 1; i++) { const d = (pts[i][0] - f[0]) ** 2 + (pts[i][1] - f[1]) ** 2; if (d > bd) { bd = d; k = i; } }
+    const a = simplifyLine(pts.slice(0, k + 1), tol), b = simplifyLine(pts.slice(k), tol);
+    return a.concat(b.slice(1));
+  }
   const keep = new Uint8Array(pts.length);
   keep[0] = keep[pts.length - 1] = 1;
   const stack = [[0, pts.length - 1]];
@@ -229,6 +224,62 @@ function rasterize(contours, g, mask, val) {
 }
 
 // ---------------------------------------------------------------------------
+// Umrisse einer Fläche f >= 0 auf dem Knotenraster (Marching Squares, geschlossene Ringe in mm).
+// Randknoten müssen negativ sein, dann schließen sich alle Ringe.
+// ---------------------------------------------------------------------------
+const MS = [[], [[3, 0]], [[0, 1]], [[3, 1]], [[1, 2]], null, [[0, 2]], [[3, 2]], [[2, 3]], [[0, 2]], null, [[1, 2]], [[1, 3]], [[0, 1]], [[3, 0]], []];
+
+export function contours(F, g) {
+  const { nx, ny, c, x0, y0 } = g;
+  const pts = new Map(); // Kanten-Id -> Punkt
+  const adj = new Map(); // Kanten-Id -> [Nachbar-Ids]
+  const edgePt = (id) => {
+    let p = pts.get(id);
+    if (p) return p;
+    const q = id >> 1, i = q % nx, j = (q - i) / nx;
+    const a = F[q], b = (id & 1) ? F[q + nx] : F[q + 1];
+    const t = a / (a - b);
+    p = (id & 1) ? [x0 + i * c, y0 + (j + t) * c] : [x0 + (i + t) * c, y0 + j * c];
+    pts.set(id, p);
+    return p;
+  };
+  const link = (a, b) => {
+    (adj.get(a) || adj.set(a, []).get(a)).push(b);
+    (adj.get(b) || adj.set(b, []).get(b)).push(a);
+  };
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const q = j * nx + i;
+    const v0 = F[q], v1 = F[q + 1], v2 = F[q + nx + 1], v3 = F[q + nx];
+    const idx = (v0 >= 0 ? 1 : 0) | (v1 >= 0 ? 2 : 0) | (v2 >= 0 ? 4 : 0) | (v3 >= 0 ? 8 : 0);
+    if (idx === 0 || idx === 15) continue;
+    const E = [q * 2, (q + 1) * 2 + 1, (q + nx) * 2, q * 2 + 1]; // unten, rechts, oben, links
+    let segs = MS[idx];
+    if (!segs) {
+      const mid = (v0 + v1 + v2 + v3) / 4 >= 0;
+      segs = idx === 5 ? (mid ? [[0, 1], [2, 3]] : [[3, 0], [1, 2]]) : (mid ? [[3, 0], [1, 2]] : [[0, 1], [2, 3]]);
+    }
+    for (const [a, b] of segs) link(E[a], E[b]);
+  }
+  const rings = [], used = new Set();
+  for (const start of adj.keys()) {
+    if (used.has(start)) continue;
+    const ring = [];
+    let prev = -1, cur = start;
+    for (let guard = 0; guard < 1e7; guard++) {
+      used.add(cur);
+      ring.push(edgePt(cur));
+      const nb = adj.get(cur) || [];
+      const next = nb[0] !== prev ? nb[0] : nb[1];
+      if (next === undefined || next === start) break;
+      if (used.has(next)) break;
+      prev = cur; cur = next;
+    }
+    if (ring.length >= 3) rings.push(ring);
+  }
+  return rings;
+}
+
+// ---------------------------------------------------------------------------
 // Höhenraster als geschlossener Körper
 // ---------------------------------------------------------------------------
 /**
@@ -302,7 +353,7 @@ function containedIn(cs, region, tol = 1e-3) {
   return G.diff2(cs, region).area() <= tol * Math.max(1, cs.area());
 }
 
-function frameText(txt, top, p, O, I, dims, fw, warnings) {
+function frameText(txt, top, p, O, I, dims, fw, warnings, opt = {}) {
   if (!txt || !txt.trim()) return null;
   txt = txt.trim();
   const font = p.text.font;
@@ -321,7 +372,7 @@ function frameText(txt, top, p, O, I, dims, fw, warnings) {
       if (t.angle > 150) { cap *= Math.max(0.5, 150 / t.angle) * 0.98; continue; }
       cs = t.cs;
     } else {
-      const maxLen = p.shape === 'hex' ? dims.innerW / 2 + fw * 0.35 : dims.innerW * 0.94;
+      const maxLen = Math.min(opt.maxLen || Infinity, p.shape === 'hex' ? dims.innerW / 2 + fw * 0.35 : dims.innerW * 0.94);
       const cy = (dims.outerH / 2 + dims.innerH / 2) / 2;
       const t = textStraight(txt, font, cap, 0, 0, 0.3);
       missing = t.missing;
@@ -339,6 +390,27 @@ function frameText(txt, top, p, O, I, dims, fw, warnings) {
   if (!cs) { warnings.push(`Text „${txt}“ passt nicht auf den Rahmen`); return null; }
   if (cap < 3.5) warnings.push(`Text „${txt}“ ist sehr klein (Versalhöhe ${cap.toFixed(1).replace('.', ',')} mm) – kürzer fassen oder Rahmen breiter machen`);
   return { cs: G.inter2(cs, flat), cap };
+}
+
+/** Zwei Schlüssellöcher im Rahmenband (links und rechts, möglichst weit oben) – wie Stadtkarte. */
+function findKeyholes(O, I, shape, dims, fw) {
+  const band = G.offset2(G.diff2(O, I), -1.6, 'Round', 24);
+  const res = [];
+  const H = dims.outerH, Wd = dims.outerW;
+  for (const side of [-1, 1]) {
+    let found = null;
+    const xs = [];
+    for (let dx = fw * 0.5; dx <= fw * 2.5; dx += 0.5) xs.push(side * (Wd / 2 - dx));
+    const yTop = H / 2 - 4, yMin = shape === 'circle' || shape === 'hex' ? -2 : H * 0.05;
+    for (let y = yTop; y >= yMin && !found; y -= 1) {
+      for (const x of xs) {
+        const ch = keyholeProfile('channel', x, y - KEYHOLE.travel);
+        if (containedIn(ch, band, 1e-4)) { found = { x, y: y - KEYHOLE.travel }; break; }
+      }
+    }
+    if (found) res.push(found);
+  }
+  return res.length === 2 ? res : [];
 }
 
 function backText(lines, region, warnings) {
@@ -401,7 +473,7 @@ function placeOne(bw, bh, tower) {
  * water: { source, sea: { coast: [{nodes, pts}] } | { land: [[ring, …], …] } | null,
  *          lakes: [{ rings, river }], rivers: [{ pts, w }] } (alle Punkte [lon, lat]).
  */
-export function buildModel(pIn, dem, water, progress = () => {}) {
+export function buildModel(pIn, dem, water, progress = () => {}, track = null) {
   const t0 = Date.now();
   const plan = planGeometry(pIn);
   const p = plan.params;
@@ -419,8 +491,8 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   const g = { c, nx, ny, x0: -((nx - 1) * c) / 2, y0: -((ny - 1) * c) / 2 };
   const N = nx * ny;
   const raw = new Float64Array(N);
+  const sample = dem ? makeSampler(dem) : null;
   if (dem) {
-    const sample = makeDemSampler(dem);
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       const [lat, lon] = proj.toLatLon(g.x0 + i * c, g.y0 + j * c);
       raw[j * nx + i] = sample(lat, lon);
@@ -548,6 +620,7 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   // Höhen (mm) je Knoten
   const Z = new Float64Array(N);
   for (let q = 0; q < N; q++) Z[q] = base + LIFT + (elev[q] - lo) * k;
+  const Zland = Float64Array.from(Z); // Gelände ohne abgesenkte Gewässer (für die Hangneigung)
   const lakeInfo = [];
   lakes.forEach((lk, kk) => {
     if (!lk.nodes.length) { lakeInfo.push(null); return; }
@@ -568,10 +641,71 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   let zTop = 0;
   for (let q = 0; q < N; q++) if (inside[q] && Z[q] > zTop) zTop = Z[q];
 
+  // Alle Gewässerflächen (auch ohne eigene Farbe) – Hänge und Strecke weichen ihnen aus
+  const anyWaterCS = G.union2([seaCS, ...lakes.map((l) => l.cs), riverCS]);
+
+  // Steile Hänge: Neigung im Modell (so, wie man sie sieht), Grenze = Anteil der Landfläche
+  let rockCS = G.empty2(), slopeInfo = null;
+  if (p.slope && p.slope.enabled) {
+    progress('Steile Hänge', 0.27);
+    const sl = new Float64Array(N);
+    for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+      const q = j * nx + i;
+      sl[q] = Math.hypot((Zland[q + 1] - Zland[q - 1]) / (2 * c), (Zland[q + nx] - Zland[q - nx]) / (2 * c));
+    }
+    const ss = gaussBlur(sl, nx, ny, 1.2);
+    const cand = [];
+    for (let q = 0; q < N; q++) if (inside[q] && label[q] === 0 && !riverMask[q]) cand.push(ss[q]);
+    cand.sort((x, y) => x - y);
+    const share = Math.min(0.9, Math.max(0.02, (p.slope.share || 30) / 100));
+    const thr = cand.length ? cand[Math.min(cand.length - 1, Math.floor((1 - share) * cand.length))] : Infinity;
+    if (cand.length && thr > 1e-4) {
+      const F = new Float64Array(N);
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        const border = i === 0 || j === 0 || i === nx - 1 || j === ny - 1;
+        F[q] = border ? -1 : ss[q] - thr;
+      }
+      const rings = contours(F, g).map((r) => simplifyRing(r, tol)).filter((r) => r.length >= 3);
+      if (rings.length) {
+        rockCS = G.poly2(rings, 'EvenOdd');
+        rockCS = G.clean2(G.opened(rockCS, 0.9), 2.0);
+        rockCS = G.inter2(G.diff2(rockCS, G.offset2(anyWaterCS, 0.3, 'Round', 16)), innerCS);
+      }
+      const deg = (Math.atan(thr) * 180) / Math.PI;
+      slopeInfo = { share: Math.round(share * 100), modelDeg: deg, realDeg: (Math.atan(thr / exag) * 180) / Math.PI, area: rockCS.isEmpty() ? 0 : rockCS.area() };
+      if (rockCS.isEmpty()) warnings.push('Keine zusammenhängenden steilen Hänge gefunden – Anteil erhöhen oder stärker überhöhen');
+    }
+  }
+
+  // GPX-Strecke: Linie (mit Start und Ziel) in mm
+  let trackCS = G.empty2(), gpxStats = null;
+  const gpxOn = p.gpx && p.gpx.enabled && track && track.segments && track.segments.length;
+  if (gpxOn) {
+    progress('Strecke', 0.28);
+    const w = Math.max(0.8, p.gpx.width || 1.2);
+    const lines = [];
+    for (const seg of track.segments) {
+      const pts = simplifyLine(seg.map(([lon, lat]) => proj.toMM(lat, lon)), Math.min(tol, 0.08));
+      if (pts.length >= 2) lines.push({ pts, w });
+    }
+    const cont = strokeContours(lines);
+    if (p.gpx.markers && lines.length) {
+      const s0 = lines[0].pts[0], sl = lines[lines.length - 1].pts, s1 = sl[sl.length - 1];
+      const m = Math.max(3.2, 2.6 * w);
+      cont.push(Array.from({ length: 32 }, (_, t) => [s0[0] + (m / 2) * Math.cos((2 * Math.PI * t) / 32), s0[1] + (m / 2) * Math.sin((2 * Math.PI * t) / 32)]));
+      cont.push([[s1[0] - m / 2, s1[1] - m / 2], [s1[0] + m / 2, s1[1] - m / 2], [s1[0] + m / 2, s1[1] + m / 2], [s1[0] - m / 2, s1[1] + m / 2]]);
+    }
+    trackCS = G.inter2(G.poly2(cont, 'NonZero'), G.offset2(innerCS, -0.4, 'Round', 32));
+    const outside = lines.length ? 1 - trackCS.area() / Math.max(1e-6, G.poly2(cont, 'NonZero').area()) : 0;
+    if (outside > 0.05) warnings.push(`${Math.round(outside * 100)} % der Strecke liegen außerhalb der Karte – „Ausschnitt an Strecke anpassen“ hilft`);
+    gpxStats = trackStats(track, sample);
+  }
+
   // Körper
   progress('Gelände-Körper', 0.3);
   const T = heightSolid(Z, g, 1, 1, nx - 2, ny - 2, 0, 0);
-  const prism = (cs) => G.slab(cs, -1, Math.ceil(zTop + 2));
+  const prism = (cs) => G.slab(cs, -1, Math.ceil(zTop + 3));
   const TI = G.track(T.intersect(prism(innerCS)));
   let waterCS = G.empty2();
   const colorWater = p.slots.water !== p.slots.land;
@@ -580,41 +714,90 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
     if (p.water.rivers === 'color') list.push(riverCS);
     waterCS = G.inter2(G.union2(list), innerCS);
   }
-  let landM = TI, waterM = null;
-  if (!waterCS.isEmpty()) {
-    progress('Wasserflächen', 0.45);
-    // Schneidkörper S: Wassersäulen oberhalb der um TW abgesenkten Oberfläche. Land und Wasser
-    // teilen sich S – keine deckungsgleichen Flächen, die Splitterkörper erzeugen könnten.
-    const Tdown = heightSolid(Z, g, 0, 0, nx - 1, ny - 1, -TW, -2);
-    const S = G.track(prism(waterCS).subtract(Tdown));
-    waterM = G.track(TI.intersect(S));
-    progress('Land', 0.6);
-    landM = G.track(TI.subtract(S));
+  // Farbige Deckschichten (oberste TW mm): Gewässer und steile Hänge. Schneidkörper S = Säulen
+  // oberhalb der um TW abgesenkten Oberfläche; Land und Deckschicht teilen sich S – keine
+  // deckungsgleichen Flächen, die Splitterkörper erzeugen könnten.
+  const coats = [];
+  if (!waterCS.isEmpty()) coats.push({ key: 'water', name: 'Gewässer', slot: p.slots.water, cs: waterCS });
+  if (!rockCS.isEmpty() && p.slots.rock !== p.slots.land) coats.push({ key: 'rock', name: 'Steile Hänge', slot: p.slots.rock, cs: rockCS });
+  const carve = gpxOn && p.gpx.style === 'carve' && !trackCS.isEmpty();
+  // Erhabene Strecke: darunter keine farbige Deckschicht (sonst überlappen Teile)
+  if (gpxOn && !carve && !trackCS.isEmpty()) for (const L of coats) L.cs = G.diff2(L.cs, trackCS);
+  let landM = TI;
+  let Tdown = null;
+  if (coats.length || carve) Tdown = heightSolid(Z, g, 0, 0, nx - 1, ny - 1, -TW, -2);
+  coats.forEach((L, i) => {
+    progress(L.name, 0.4 + 0.1 * i);
+    const S = G.track(prism(L.cs).subtract(Tdown));
+    L.mesh = G.track(TI.intersect(S));
+    landM = G.track(landM.subtract(S));
+  });
+  // GPX-Strecke: eingetieft (Rinne, Boden in Landfarbe) oder als erhabenes Band auf dem Gelände
+  let ribbonM = null;
+  if (carve) {
+    progress('Strecke eintiefen', 0.58);
+    const Sg = G.track(prism(trackCS).subtract(Tdown));
+    landM = G.track(landM.subtract(Sg));
+    for (const L of coats) L.mesh = G.track(L.mesh.subtract(Sg));
+  } else if (gpxOn && !trackCS.isEmpty()) {
+    progress('Strecke', 0.58);
+    const Tup = heightSolid(Z, g, 1, 1, nx - 2, ny - 2, RIB, 0.5);
+    const A = G.track(Tup.intersect(prism(trackCS)));
+    // in Landfarbe: überlappend vereinigen (nur aufliegende Flächen vereinigen sich unsauber)
+    if (p.gpx.style === 'color' && p.slots.track !== p.slots.land) ribbonM = G.track(A.subtract(TI));
+    else landM = G.union3([landM, A]);
   }
 
-  // Rahmen und Schrift
+  // Rahmen, Schrift, Schlüssellöcher, Standfüße
   progress('Rahmen und Schrift', 0.7);
-  const Zf = Math.max(base + 0.6, Math.round(p.frame.height * 5) / 5);
-  let frameM = null, textM = null, textCS = G.empty2();
+  const mount = p.mount || {};
+  let Zf = Math.max(base + 0.6, Math.round(p.frame.height * 5) / 5);
+  let frameM = null, textM = null, textCS = G.empty2(), keyholes = [], feet = null;
+  const flatBottom = p.shape === 'hex' ? dims.outerW / 2 - 4 : dims.outerW - 4;
+  const feetOn = !!mount.feet && p.frame.enabled && p.shape !== 'circle';
+  const footW = 16;
+  if (mount.feet && p.shape === 'circle') warnings.push('Standfüße gibt es nur für eckige Formen – Kreis bitte aufhängen (Schlüssellöcher)');
+  if ((mount.keyholes || mount.feet) && !p.frame.enabled) warnings.push('Schlüssellöcher und Standfüße brauchen den Rahmen – ohne Rahmen entfallen sie');
   if (p.frame.enabled) {
+    if (mount.keyholes) {
+      if (Zf < KEY_MIN_FRAME) { Zf = KEY_MIN_FRAME; warnings.push(`Rahmen für die Schlüssellöcher auf ${String(KEY_MIN_FRAME).replace('.', ',')} mm erhöht`); }
+      keyholes = findKeyholes(outerCS, innerCS, p.shape, dims, fw);
+      if (!keyholes.length) warnings.push('Rahmen zu schmal für Schlüssellöcher (Rahmenbreite ab etwa 13 mm) – Schlüssellöcher entfallen');
+    }
     const ringCS = G.diff2(outerCS, innerCS);
-    frameM = G.slab(ringCS, 0, Zf);
-    const tt = [frameText(p.text.top, true, p, outerCS, innerCS, dims, fw, warnings), frameText(p.text.bottom, false, p, outerCS, innerCS, dims, fw, warnings)].filter(Boolean);
+    if (keyholes.length) {
+      const entry = G.union2(keyholes.map((kh) => keyholeProfile('entry', kh.x, kh.y)));
+      const chan = G.union2(keyholes.map((kh) => keyholeProfile('channel', kh.x, kh.y)));
+      frameM = G.stack3([[0, KEYHOLE.entry, G.diff2(ringCS, entry)], [KEYHOLE.entry, KEYHOLE.channel, G.diff2(ringCS, chan)], [KEYHOLE.channel, Zf, ringCS]]);
+    } else frameM = G.slab(ringCS, 0, Zf);
+    const bottomOpt = feetOn ? { maxLen: flatBottom - 2 * (footW + 5) } : {};
+    const tt = [frameText(p.text.top, true, p, outerCS, innerCS, dims, fw, warnings), frameText(p.text.bottom, false, p, outerCS, innerCS, dims, fw, warnings, bottomOpt)].filter(Boolean);
     if (tt.length) {
       textCS = G.union2(tt.map((t) => t.cs));
       textM = G.slab(textCS, Zf, Zf + TEXT_T);
+    }
+    if (feetOn) {
+      // Nut nur so tief, dass die vordere Wand im Rahmen bleibt (das Gelände kann höher sein)
+      const front = Math.min(FOOT.depth, fw - 0.8);
+      const fp = footProfile({ slotW: Math.round((Zf + 0.3) * 100) / 100, tilt: 12, front });
+      const fm = G.slab(fp.prof, 0, footW);
+      feet = { mesh: fm, arrays: G.meshArrays(fm), front, slotW: Zf + 0.3, width: footW };
     }
   } else if ((p.text.top || '').trim() || (p.text.bottom || '').trim()) {
     warnings.push('Text steht auf dem Rahmen – ohne Rahmen entfällt er');
   }
 
   // Rückseite
+  const demCredits = dem ? (dem.credits || [null]) : [];
   let backCS = null;
   if (p.back.enabled) {
+    const gpxLines = gpxStats && p.gpx.backStats ? statLines(gpxStats, p.gpx.backStats, { name: p.gpx.name, date: p.gpx.date }) : [];
     const lines = [
+      ...gpxLines,
       p.name ? `${p.name} · ${fmtCoord(p.center.lat, p.center.lon)}` : fmtCoord(p.center.lat, p.center.lon),
       `Maßstab 1:${fmtInt(plan.ratio)} · ${Math.abs(exag - 1) < 0.01 ? 'Höhen maßstabsgetreu' : `Höhen ${fmtFactor(exag)} überhöht`}`,
-      ...(dem ? TERRAIN_BACK : []),
+      ...demCredits.filter(Boolean).map((c) => 'Höhen: ' + c),
+      ...(demCredits.includes(null) ? TERRAIN_BACK : []),
       water.source && (seaNote || lakes.length || !riverCS.isEmpty()) ? SOURCE_BACK[water.source] : '',
       p.back.custom || '',
     ];
@@ -623,6 +806,7 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
     if (backCS) {
       const cut = G.slab(backCS, 0, BACK_T);
       landM = G.track(landM.subtract(cut));
+      if (keyholes.length && frameM) frameM = G.track(frameM.subtract(cut));
     }
   }
 
@@ -630,28 +814,28 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   progress('Netze vereinfachen', 0.8);
   // simplify() fasst ebene Flächen (Meer, Seen) zusammen; dabei können Splitter ohne Volumen
   // entstehen – die fallen weg.
-  const simp = (m) => {
-    if (!m) return m;
-    const s2 = G.track(m.simplify(0.004));
-    const comps = s2.decompose();
-    if (comps.length <= 1) { for (const x of comps) x.delete(); return s2; }
+  const dropSlivers = (m) => {
+    const comps = m.decompose();
+    if (comps.length <= 1) { for (const x of comps) x.delete(); return m; }
     const keep = comps.filter((x) => Math.abs(x.volume()) * ZU > 0.01);
     const out = G.track(G.wasm().Manifold.compose(keep));
     for (const x of comps) x.delete();
     return out;
   };
+  const simp = (m) => (m ? dropSlivers(G.track(m.simplify(0.004))) : m);
   landM = simp(landM);
-  waterM = waterM && !waterM.isEmpty() ? simp(waterM) : null;
+  for (const L of coats) L.mesh = L.mesh && !L.mesh.isEmpty() ? simp(L.mesh) : null;
 
   const parts = [{ key: 'land', name: 'Gelände', slot: p.slots.land, mesh: landM }];
-  if (waterM) parts.push({ key: 'water', name: 'Gewässer', slot: p.slots.water, mesh: waterM });
+  for (const L of coats) if (L.mesh) parts.push({ key: L.key, name: L.name, slot: L.slot, mesh: L.mesh });
+  if (ribbonM && !ribbonM.isEmpty()) parts.push({ key: 'track', name: 'Strecke', slot: p.slots.track, mesh: ribbonM });
   if (frameM && !frameM.isEmpty()) parts.push({ key: 'frame', name: 'Rahmen', slot: p.slots.frame, mesh: frameM });
   if (textM && !textM.isEmpty()) parts.push({ key: 'text', name: 'Schrift', slot: p.slots.text, mesh: textM });
   // gleiche Farbe: Teile zusammenfassen (weniger Teile in Bambu Studio)
   const bySlot = new Map();
   for (const q of parts) {
     const s = bySlot.get(q.slot);
-    if (s) { s.mesh = G.union3([s.mesh, q.mesh]); s.name += ' + ' + q.name; s.key += '+' + q.key; }
+    if (s) { s.mesh = dropSlivers(G.union3([s.mesh, q.mesh])); s.name += ' + ' + q.name; s.key += '+' + q.key; }
     else bySlot.set(q.slot, { ...q });
   }
   const finalParts = [...bySlot.values()];
@@ -668,7 +852,11 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   const sw = swapEstimate(layers, flush, colors.length);
   const multi = finalParts.length > 1 && sw.swaps > 0;
   const tower = multi ? towerEstimate(sw.perLayer) : null;
-  if (sw.swaps > 40) warnings.push(`${sw.swaps} Farbwechsel (je ca. 80 s und etwas Spülmaterial) – Flüsse liegen auf vielen Höhen. Weniger Wechsel: Flüsse „nur eingetieft“ oder einfarbig drucken.`);
+  if (sw.swaps > 40) {
+    const why = [p.water.rivers === 'color' && !riverCS.isEmpty() && colorWater && 'Flüsse', coats.some((L) => L.key === 'rock') && 'steile Hänge', ribbonM && p.gpx.style === 'color' && 'die Strecke'].filter(Boolean);
+    const tips = { 'Flüsse': 'Flüsse „nur eingetieft“', 'steile Hänge': 'steile Hänge ohne eigene Farbe', 'die Strecke': 'Strecke eingetieft oder in Landfarbe' };
+    warnings.push(`${sw.swaps} Farbwechsel (je ca. 80 s und etwas Spülmaterial)${why.length ? ` – ${why.join(', ')} liegen auf vielen Höhen. Weniger Wechsel: ${why.map((w) => tips[w]).join(', ')}` : ''}.`);
+  }
   const bw = dims.outerW, bh = dims.outerH;
   let pos = placeOne(bw, bh, tower);
   let primeTower = multi;
@@ -686,12 +874,15 @@ export function buildModel(pIn, dem, water, progress = () => {}) {
   const meta = {
     version: VERSION, ratio: plan.ratio, scale, exaggeration: exag, reliefMode: p.relief.mode, reliefMM, lo, hi, zTop, base, cell: c, nodes: N,
     groundW: plan.groundW, groundH: plan.groundH, source: water.source || null, demZoom: dem ? dem.z : null,
+    demSource: dem ? dem.source || 'terrain-tiles' : null, demLabel: dem ? dem.label || '' : '', demCredits: dem ? (dem.credits || [null]) : [],
     lakes: lakes.length, flatLakes: lakeInfo.filter((x) => x && x.flat).length, sea: !seaCS.isEmpty(), rivers: !riverCS.isEmpty(),
     waterArea: waterCS.isEmpty() ? 0 : waterCS.area(), seconds: (Date.now() - t0) / 1000,
+    slope: slopeInfo, gpx: gpxStats, gpxStyle: gpxOn ? p.gpx.style : null, keyholes: keyholes.length, frameZ: p.frame.enabled ? Zf : 0,
+    feet: feet ? { front: feet.front, slotW: feet.slotW } : null,
   };
   return {
     params: p, plan: { bbox: plan.bbox, ratio: plan.ratio }, meta, warnings,
-    parts: finalParts, volume: vol, layers: nL, swaps: sw, flush, primeTower, tower, towerPos: pos.tower,
+    parts: finalParts, volume: vol, layers: nL, swaps: sw, flush, primeTower, tower, towerPos: pos.tower, feet,
     place: { x: (pos.obj[0] + pos.obj[2]) / 2, y: (pos.obj[1] + pos.obj[3]) / 2 },
   };
 }

@@ -5,7 +5,7 @@
 // von Europa weichen Maßstab und Winkel am Rand nur wenige Prozent ab (Web-Mercator: über 50 %).
 // Modellkoordinaten in mm, (0, 0) = Kartenmitte, y zeigt nach Norden.
 
-export const VERSION = '1.1';
+export const VERSION = '2.0';
 export const R_EARTH = 6371008.8;
 const D2R = Math.PI / 180;
 const SQ3 = Math.sqrt(3);
@@ -122,17 +122,20 @@ export const DEFAULTS = {
   shape: 'square',
   width: 200,
   height: 150,
-  relief: { mode: 'auto', height: 14, factor: 1, base: 2.0, smooth: 1 },
+  relief: { mode: 'auto', height: 14, factor: 1, base: 2.0, smooth: 1, official: true },
   water: { sea: true, lakes: true, rivers: 'color', riverWidth: 1.0, streams: false },
   frame: { enabled: true, width: 12, height: 4.0 },
   text: { top: 'HARZ', bottom: '', font: 'fira-xb', cap: 0 },
   back: { enabled: true, custom: '' },
+  slope: { enabled: false, share: 30 },
+  gpx: { enabled: false, style: 'color', width: 1.2, markers: true, name: '', date: '', backStats: { dist: true, elev: true, time: true, date: true } },
+  mount: { keyholes: false, feet: false },
   filaments: [
     { color: '#FFFFFF', label: 'Weiß', kind: 'PLA' },
     { color: '#0086D6', label: 'Cyan', kind: 'PLA' },
-    { color: '#545454', label: 'Dunkelgrau', kind: 'PLA' },
+    { color: '#8E9089', label: 'Grau', kind: 'PLA' },
   ],
-  slots: { land: 1, water: 2, frame: 1, text: 2 },
+  slots: { land: 1, water: 2, frame: 1, text: 2, rock: 3, track: 2 },
 };
 
 function deepMerge(base, over) {
@@ -154,6 +157,9 @@ export function withDefaults(p) {
 export function cellSize(innerW) {
   return Math.min(0.6, Math.max(0.3, innerW / 520));
 }
+
+/** Amtliche Geländemodelle (Laserscan) nur für kleine Ausschnitte – darüber sind die Terrain Tiles fein genug. */
+export const OFFICIAL_MAX_M = 25000;
 
 /** Gewässerquelle nach Kartenbreite: OpenStreetMap bis 60 km, darüber Natural Earth. */
 export const OSM_MAX_M = 60000;

@@ -100,7 +100,7 @@ async function loadTile(url, signal) {
   return null;
 }
 
-/** Höhenraster laden: { z, px0, py0, w, h, data: Float32Array (m, NaN = keine Daten), tiles } */
+/** Höhenraster laden: { kind: 'tiles', z, tx0, ty0, w, h, data: Float32Array (m, NaN = keine Daten), … } */
 export async function fetchDem(bbox, cellM, { signal, onProgress = noop } = {}) {
   const z = chooseZoom(bbox, cellM);
   const t = tileRange(bbox, z);
@@ -134,7 +134,7 @@ export async function fetchDem(bbox, cellM, { signal, onProgress = noop } = {}) 
   };
   await Promise.all(Array.from({ length: 6 }, worker));
   if (failed === nxT * nyT) throw new Error('Höhendaten nicht erreichbar (Terrain Tiles). Bitte Internetverbindung prüfen und später erneut versuchen.');
-  return { z, px0: t.x0 * 256, py0: t.y0 * 256, w, h, data, tiles: nxT * nyT, failed, bbox };
+  return { kind: 'tiles', z, tx0: t.x0, ty0: t.y0, w, h, data, tiles: nxT * nyT, failed, bbox, source: 'terrain-tiles', credits: [null] };
 }
 
 // ---------------------------------------------------------------------------

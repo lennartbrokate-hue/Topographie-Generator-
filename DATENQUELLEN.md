@@ -23,6 +23,25 @@ Orientierung, keine Rechtsberatung. Vor dem Verkauf den Lizenztext der Quelle si
 
 **Vorsicht:** Für Großbritannien („© Environment Agency copyright and/or database right 2015. All rights reserved“) und Neuseeland („Crown copyright … All rights reserved“) nennt die Übersicht Vermerke mit „All rights reserved“ – vor einem Verkauf von Karten dieser Länder die Bedingungen prüfen.
 
+## Amtliche Geländemodelle (Laserscan) – Ausschnitte bis 25 km (seit Version 2.0)
+
+Wie im Generator 3D-Shop (Dokument 13 im Wissensspeicher). Abruf direkt aus dem Browser; Lücken (Ausland, Meer) füllen die Terrain Tiles. Vermerk steht automatisch auf der Rückseite und im Prüfbericht; ins Angebot und auf den Beileger übernehmen:
+
+| Land | Datensatz | Vermerk | Lizenz |
+|---|---|---|---|
+| Deutschland | DGM5 (basemap.de, BKG und Länder) | © GeoBasis-DE / BKG <Jahr> (Daten verändert), CC BY 4.0 | CC BY 4.0 |
+| Niederlande | AHN 0,5 m (PDOK) | © AHN (Rijkswaterstaat), CC0 | CC0 |
+| Schweiz | swissALTI3D 2 m | © swisstopo <Jahr> (swissALTI3D) | OGD, Quellenangabe |
+| Frankreich | RGE ALTI® 1 m (IGN) | © IGN <Jahr> (RGE ALTI®), Licence Ouverte 2.0 | Licence Ouverte 2.0 |
+| Spanien | MDT05 (IGN) | MDT05 © Instituto Geográfico Nacional (scne.es), CC BY 4.0 | CC BY 4.0 |
+| Tschechien | DMR 5G (ČÚZK) | © ČÚZK <Jahr> (DMR 5G), CC BY 4.0 | CC BY 4.0 |
+| USA | 3DEP (USGS) | Höhen: USGS 3DEP (gemeinfrei) | gemeinfrei |
+| Japan | DEM5A (GSI) | Höhen: Geospatial Information Authority of Japan (GSI) | GSI-Bedingungen |
+
+## GPX-Strecken (seit Version 2.0)
+
+Eigene Dateien der Kundin bzw. des Kunden; werden nur im Browser verarbeitet und nicht hochgeladen. Mit „Einstellungen speichern“ landet die Strecke in der gespeicherten Datei (nur intern verwenden, nach dem Auftrag löschen; Datenschutzerklärung, Dokument 03). Fremde Routen aus Tourenportalen nicht als Motiv übernehmen (Dokument 04).
+
 ## Gewässer bis 60 km Kartenbreite: OpenStreetMap (ODbL)
 
 Abruf über Overpass (overpass-api.de, kumi.systems, mail.ru): Seen und Stauseen, breite Flüsse als Fläche, Flüsse, Kanäle, Küstenlinie.
@@ -40,4 +59,4 @@ Küsten (Land), Seen und Flüsse aus https://www.naturalearthdata.com, Version 5
 
 ## Später denkbar (siehe Ideensammlung I-010, I-014)
 
-Amtliche Geländemodelle (DGM5 Deutschland über basemap.de, Schweiz, Niederlande … – im Generator 3D-Shop schon angebunden), Copernicus DEM, ESA WorldCover für Farben nach Landbedeckung, EMODnet/GEBCO für Meeresboden-Relief.
+Copernicus DEM, ESA WorldCover für Farben nach Landbedeckung, EMODnet/GEBCO für Meeresboden-Relief.

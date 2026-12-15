@@ -20,7 +20,17 @@ for (const [id, f] of [['fira-xb', 'fira-sans-latin-800-normal.woff'], ['fira-b'
 }
 
 const center = { lat: 51.78, lon: 10.62 };
-const params = { name: 'Testgebirge', center, groundWidth: km * 1000, shape, width: 200, height: 150, text: { top: 'TESTGEBIRGE', bottom: 'Brocken 1141 m' }, water: { rivers } };
+// Zusätze über Umgebungsvariablen: SLOPE=1, GPX=color|raise|carve, KEY=1, FEET=1
+const env = process.env;
+const params = {
+  name: 'Testgebirge', center, groundWidth: km * 1000, shape, width: 200, height: 150, text: { top: 'TESTGEBIRGE', bottom: 'Brocken 1141 m' }, water: { rivers },
+  slope: { enabled: !!env.SLOPE, share: 30 },
+  gpx: { enabled: !!env.GPX, style: env.GPX || 'color', width: 1.2, markers: true, name: 'Testrunde', date: '', backStats: { dist: true, elev: true, time: true, date: true } },
+  mount: { keyholes: !!env.KEY, feet: !!env.FEET },
+  frame: { enabled: true, width: +(env.FW || 12), height: 4 },
+  filaments: [{ color: '#FFFFFF', label: 'Weiß' }, { color: '#0086D6', label: 'Cyan' }, { color: '#8E9089', label: 'Grau' }, { color: '#C12E1F', label: 'Rot' }],
+  slots: { land: 1, water: 2, frame: 1, text: 2, rock: 3, track: 4 },
+};
 const plan = planGeometry(params);
 const [s, w, n, e] = plan.bbox;
 
@@ -43,7 +53,7 @@ for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
   if (v > 0.3) h = -20; // Meer im Norden
   data[j * W + i] = h;
 }
-const dem = { z, px0, py0, w: W, h: H, data };
+const dem = { kind: 'tiles', z, tx0: px0 / 256, ty0: py0 / 256, w: W, h: H, data, credits: [null] };
 
 // Gewässer
 const coastLat = center.lat + dlat(0.3);
@@ -54,13 +64,24 @@ const river = [];
 for (let k = 0; k <= 60; k++) { const t = k / 60; river.push([center.lon + dlon(-0.45 + 0.9 * t), center.lat + dlat(-0.35 + 0.6 * t) + dlat(0.04) * Math.sin(t * 12)]); }
 const water = { source: 'osm', sea: { coast }, lakes: [{ rings: [lake], river: false, name: 'Testsee' }], rivers: [{ pts: river, w: 1 }] };
 
+// Testrunde: Schleife um den Berg, 2 h, mit Höhen aus dem künstlichen Gelände
+const trk = [];
+const t00 = Date.parse('2026-08-15T09:00:00Z');
+for (let k = 0; k <= 240; k++) {
+  const a = (2 * Math.PI * k) / 240;
+  trk.push([center.lon + dlon(-0.1 + 0.18 * Math.cos(a)), center.lat + dlat(-0.05 + 0.16 * Math.sin(a)), null, t00 + k * 30000]);
+}
+const track = { name: 'Testrunde', segments: [trk], hasEle: false, hasTime: true, start: t00 };
+
 const t0 = Date.now();
-const res = buildModel(params, dem, water, (step, f) => process.stdout.write(`  ${Math.round(f * 100)} % ${step} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`));
+const res = buildModel(params, dem, water, (step, f) => process.stdout.write(`  ${Math.round(f * 100)} % ${step} (${((Date.now() - t0) / 1000).toFixed(1)} s)\n`), env.GPX ? track : null);
 console.log('Bau', ((Date.now() - t0) / 1000).toFixed(1), 's');
 console.log('Teile', res.parts.map((q) => `${q.name}: ${q.arrays.indices.length / 3} Dreiecke, F${q.slot}`).join(' | '));
 console.log('Meta', JSON.stringify({ ...res.meta, exaggeration: Math.round(res.meta.exaggeration) }));
 console.log('Wechsel', res.swaps.swaps, 'Turm', res.tower && [res.tower.width, res.tower.depth], 'Pos', res.place, res.towerPos);
 console.log('Hinweise', res.warnings);
+if (env.BODIES) for (const q of res.parts) { const cs = q.mesh.decompose(); console.log('Körper', q.name, cs.map((m) => { const b = m.boundingBox(); return `${m.volume().toFixed(2)} @ ${b.min.map((v) => v.toFixed(1))}..${b.max.map((v) => v.toFixed(1))}`; }).slice(0, 4).join(' | ')); }
+console.log('Zusatz', JSON.stringify({ slope: res.meta.slope, gpx: res.meta.gpx, keyholes: res.meta.keyholes, frameZ: res.meta.frameZ, feet: res.meta.feet }));
 const rep = makeReport(res);
 console.log('Bericht', JSON.stringify({ g: rep.material_g, h: (rep.time_s / 3600).toFixed(2), issues: rep.issues, parts: rep.parts }));
 const t1 = Date.now();
