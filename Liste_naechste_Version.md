@@ -2,6 +2,10 @@
 
 Wünsche und offene Punkte. Neue Wünsche aus dem Chat hier und im Wissensspeicher (Dokument zum Topografie-Generator) eintragen.
 
+## Wünsche für Version 5
+
+- **Rahmen als separates Teil drucken** (Lennart, 20.12.2026) – für mehr Freiheit bei den Farben: Rahmen in jeder Farbe ohne die etwa 20 zusätzlichen Farbwechsel, Karte und Rahmen auch in unterschiedlichem Material oder Finish. Vorlage: „Bilderrahmen“ der Stadtkarte im Generator 3D-Shop (Kartenplatte von vorn eingedrückt, Klemmrippen, eigene Rahmenfarbe; dort noch nicht probegedruckt, Spiel je Seite ab 0,3 mm). Vorher klären: wie die Karte hält (von vorn eingedrückt, von hinten eingelegt, geklebt), ob einteilig als Wahl bleibt, wohin Schrift, Schlüssellöcher und Standfüße kommen, Rahmen mit der Sichtseite nach unten drucken (PEI-Struktur).
+
 ## Version 4 – Umfang (entschieden am 20.12.2026, Lennart) – umgesetzt in 4.0 am 20.12.2026
 
 - **Standardfarben:** Land grün, Wasser blau, weiße Spitzen – aus der Standardpalette (PLA Matte: Grass Green, Marine Blue, Ivory White; Filament bestellt laut Lennart 20.12.2026); Rahmen grün wie das Land, Schrift weiß (keine zusätzlichen Farbwechsel).
