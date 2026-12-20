@@ -1,6 +1,6 @@
 // app.js – Oberfläche: Gebiet wählen, Einstellungen, Daten laden, Rechenprozess, Vorschau, Downloads.
-import { planGeometry, makeProjection, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M, OFFICIAL_MAX_M, autoFactor, chosenFactor, fmtFactor, FACTOR_CHIPS, AUTO_REAL_KM } from './proj.js';
-import { searchPlaces, parseCoords, fetchDem, chooseZoom, buildQuery, fetchOverpass, parseWater, fetchNaturalEarth, minPerimeter, fetchPois, PEAKS_OSM_MAX_M, PLACES_OSM_MAX_M } from './data.js';
+import { planGeometry, makeProjection, withDefaults, fmtInt, fmtCoord, VERSION, OSM_MAX_M, OFFICIAL_MAX_M, autoFactor, chosenFactor, fmtFactor, FACTOR_CHIPS, AUTO_REAL_KM, autoSnowLine, autoTreeLine, snowLines, peakSnowLine } from './proj.js';
+import { searchPlaces, parseCoords, fetchDem, chooseZoom, buildQuery, fetchOverpass, parseWater, fetchNaturalEarth, minPerimeter, fetchPois, PEAKS_OSM_MAX_M, PLACES_OSM_MAX_M, fetchLifts, LIFTS_MAX_M } from './data.js';
 import { candidates as officialCandidates, loadTerrain, makeSampler } from './lib/amtlich.js';
 import { Preview } from './preview.js';
 import { parseGpx, trackStats, trackBbox, statLines, fmtDate } from './gpx.js';
@@ -8,24 +8,32 @@ import { parseGpx, trackStats, trackBbox, statLines, fmtDate } from './gpx.js';
 const $ = (id) => document.getElementById(id);
 const fmt = (v, d = 0) => Number(v).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
 
-const PRESETS = {
-  zweifarbig: { label: 'Zweifarbig – Weiß, Wasser blau', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 2, zone1: 1, zone2: 1, track: 1, mark: 1, poi: 1 } },
-  klassisch: { label: 'Klassisch – Weiß, Blau, Anthrazit-Rahmen', filaments: [['#FFFFFF', 'Weiß', 'PLA'], ['#0086D6', 'Cyan', 'PLA'], ['#545454', 'Dunkelgrau', 'PLA']], slots: { land: 1, water: 2, frame: 3, text: 1, zone1: 3, zone2: 1, track: 3, mark: 3, poi: 3 } },
-  hoehen: { label: 'Höhenstufen – Grün, Blau, Braun, Weiß', filaments: [['#4A7C3A', 'Grün', 'PLA'], ['#0086D6', 'Cyan', 'PLA'], ['#8B5A2B', 'Braun', 'PLA'], ['#FFFFFF', 'Weiß', 'PLA']], slots: { land: 1, water: 2, frame: 4, text: 2, zone1: 3, zone2: 4, track: 4, mark: 4, poi: 4 }, zones: 2 },
-  matt: { label: 'Matt – Elfenbein, Eisblau, Anthrazit', filaments: [['#F2EEE4', 'Elfenbein matt', 'PLA-Matte'], ['#A3D8E1', 'Eisblau matt', 'PLA-Matte'], ['#3B3B3B', 'Anthrazit matt', 'PLA-Matte']], slots: { land: 1, water: 2, frame: 3, text: 1, zone1: 3, zone2: 1, track: 3, mark: 3, poi: 3 } },
-  nacht: { label: 'Nacht – Schwarz, Blau, Gold', filaments: [['#000000', 'Schwarz', 'PLA'], ['#0A2989', 'Blau', 'PLA'], ['#E4BD68', 'Gold', 'PLA']], slots: { land: 1, water: 2, frame: 1, text: 3, zone1: 3, zone2: 1, track: 3, mark: 3, poi: 3 } },
-  einfarbig: { label: 'Einfarbig – nur Relief', filaments: [['#F4F4F4', 'Weiß', 'PLA']], slots: { land: 1, water: 1, frame: 1, text: 1, zone1: 1, zone2: 1, track: 1, mark: 1, poi: 1 } },
+// Farbvorlagen aus der Standardpalette (Wissensspeicher Dokument 08), alle Bambu PLA Matte:
+// Ivory White, Marine Blue, Charcoal, Grass Green, Scarlet Red, Ash Gray, Desert Tan, Caramel
+const C = {
+  weiss: ['#FFFFFF', 'Ivory White', 'PLA-Matte'], blau: ['#0078BF', 'Marine Blue', 'PLA-Matte'], schwarz: ['#000000', 'Charcoal', 'PLA-Matte'],
+  gruen: ['#61C680', 'Grass Green', 'PLA-Matte'], rot: ['#DE4343', 'Scarlet Red', 'PLA-Matte'], grau: ['#9B9EA0', 'Ash Gray', 'PLA-Matte'],
+  beige: ['#E8DBB7', 'Desert Tan', 'PLA-Matte'], braun: ['#AE835B', 'Caramel', 'PLA-Matte'],
 };
-const KINDS = [['PLA', 'PLA Basic'], ['PLA-Matte', 'PLA Matte'], ['PETG-HF', 'PETG HF']];
+const PRESETS = {
+  standard: { label: 'Standard – Grün, Blau, weiße Gipfel', filaments: [C.gruen, C.blau, C.weiss], slots: { land: 1, water: 2, frame: 1, text: 3, snow: 3, rock: 3, track: 1, mark: 1, poi: 1, lift: 1 }, snow: true, rock: false },
+  alpin: { label: 'Alpin – Grün, Blau, Fels grau, weiße Gipfel', filaments: [C.gruen, C.blau, C.grau, C.weiss], slots: { land: 1, water: 2, frame: 1, text: 4, snow: 4, rock: 3, track: 4, mark: 4, poi: 4, lift: 2 }, snow: true, rock: true },
+  zweifarbig: { label: 'Zweifarbig – Weiß, Wasser blau', filaments: [C.weiss, C.blau], slots: { land: 1, water: 2, frame: 1, text: 2, snow: 1, rock: 1, track: 1, mark: 1, poi: 1, lift: 1 }, snow: false, rock: false },
+  klassisch: { label: 'Klassisch – Weiß, Blau, schwarzer Rahmen', filaments: [C.weiss, C.blau, C.schwarz], slots: { land: 1, water: 2, frame: 3, text: 1, snow: 1, rock: 1, track: 3, mark: 3, poi: 3, lift: 3 }, snow: false, rock: false },
+  sand: { label: 'Sand – Beige, Blau, braune Höhen', filaments: [C.beige, C.blau, C.braun, C.weiss], slots: { land: 1, water: 2, frame: 1, text: 2, snow: 4, rock: 3, track: 3, mark: 3, poi: 3, lift: 3 }, snow: true, rock: true },
+  nacht: { label: 'Nacht – Schwarz, Blau, Weiß', filaments: [C.schwarz, C.blau, C.weiss], slots: { land: 1, water: 2, frame: 1, text: 3, snow: 3, rock: 3, track: 3, mark: 3, poi: 3, lift: 3 }, snow: true, rock: false },
+  einfarbig: { label: 'Einfarbig – nur Relief', filaments: [C.weiss], slots: { land: 1, water: 1, frame: 1, text: 1, snow: 1, rock: 1, track: 1, mark: 1, poi: 1, lift: 1 }, snow: false, rock: false },
+};
+const KINDS = [['PLA-Matte', 'PLA Matte'], ['PLA', 'PLA Basic'], ['PETG-HF', 'PETG HF']];
 // Zuordnung Teil → Filament; when: nur zeigen, wenn die Funktion eingeschaltet ist
 const SLOT_ROWS = [
   ['land', 'Gelände'], ['water', 'Gewässer'],
-  ['zone1', 'Höhenstufe 1', (p) => p.zones.enabled], ['zone2', 'Höhenstufe 2', (p) => p.zones.enabled && p.zones.levels >= 2],
-  ['track', 'GPX-Strecke', (p) => p.gpx.enabled], ['poi', 'Gipfel und Orte', (p) => p.poi.peaks || p.poi.places], ['mark', 'Markierung', (p) => p.mark.enabled],
+  ['rock', 'Fels', (p) => p.rock.enabled], ['snow', 'Schnee', (p) => p.snow.enabled],
+  ['track', 'GPX-Strecke', (p) => p.gpx.enabled], ['poi', 'Gipfel und Orte', (p) => p.poi.peaks || p.poi.places], ['lift', 'Skilifte', (p) => p.lifts.enabled], ['mark', 'Markierung', (p) => p.mark.enabled],
   ['frame', 'Rahmen und Füße'], ['text', 'Schrift'],
 ];
-const ROLE_COLOR = { zone1: ['#8E9089', 'Grau'], zone2: ['#FFFFFF', 'Weiß'], track: ['#C12E1F', 'Rot'], mark: ['#C12E1F', 'Rot'], poi: ['#3B3B3B', 'Anthrazit'] };
-const PV = 3; // Stand der gespeicherten Einstellungen
+const ROLE_COLOR = { snow: C.weiss, rock: C.grau, track: C.rot, mark: C.rot, poi: C.schwarz, lift: C.schwarz };
+const PV = 4; // Stand der gespeicherten Einstellungen
 const isPhone = () => window.matchMedia('(max-width: 760px)').matches || (window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820);
 /** Detailgrad für die Rechnung: automatisch = auf Handys und schwachen Geräten „mittel“. */
 const effectiveDetail = (p) => p.detail !== 'auto' ? p.detail : (isPhone() || (navigator.deviceMemory && navigator.deviceMemory <= 4) ? 'mid' : 'high');
@@ -39,6 +47,12 @@ function migrate(saved) {
   if (!saved.pv || saved.pv < 3) {
     delete saved.slope;
     if (saved.slots) { delete saved.slots.rock; }
+  }
+  // 4.0: Höhenstufen in Prozent → Schnee und Fels in Metern; neue Standardfarben (Grün, Blau, Weiß, PLA Matte)
+  if (!saved.pv || saved.pv < 4) {
+    delete saved.zones;
+    delete saved.filaments;
+    delete saved.slots;
   }
   return { ...saved, pv: PV };
 }
@@ -139,10 +153,11 @@ function toUI() {
   $('smooth').value = String(p.relief.smooth);
   $('official').checked = p.relief.official !== false;
   $('detail').value = p.detail || 'auto';
-  $('zonesOn').checked = !!p.zones.enabled;
-  segSet('zoneLevels', String(p.zones.levels));
-  $('zoneT1').value = p.zones.t1;
-  $('zoneT2').value = p.zones.t2;
+  $('snowOn').checked = !!p.snow.enabled;
+  $('snowPeaks').checked = !!p.snow.peaks;
+  $('rockOn').checked = !!p.rock.enabled;
+  $('liftOn').checked = !!p.lifts.enabled;
+  $('liftDrag').checked = !!p.lifts.drag;
   $('pkOn').checked = !!p.poi.peaks;
   $('pkCount').value = p.poi.peakCount;
   $('pkNames').checked = !!p.poi.peakNames;
@@ -202,9 +217,11 @@ function fromUI() {
   p.relief.smooth = +$('smooth').value;
   p.relief.official = $('official').checked;
   p.detail = $('detail').value;
-  p.zones.enabled = $('zonesOn').checked;
-  p.zones.t1 = num('zoneT1', 2, 98, 20);
-  p.zones.t2 = num('zoneT2', 2, 98, 60);
+  p.snow.enabled = $('snowOn').checked;
+  p.snow.peaks = $('snowPeaks').checked;
+  p.rock.enabled = $('rockOn').checked;
+  p.lifts.enabled = $('liftOn').checked;
+  p.lifts.drag = $('liftDrag').checked;
   p.poi.peaks = $('pkOn').checked;
   p.poi.peakCount = Math.round(num('pkCount', 1, 15, 5));
   p.poi.peakNames = $('pkNames').checked;
@@ -261,6 +278,10 @@ function extrasUI() {
   $('poiInfo').textContent = p.poi.peaks || p.poi.places
     ? `Es kommen die höchsten Gipfel bzw. größten Orte mit genug Abstand zueinander aufs Modell; Namen nur, wo Platz ist. Daten: ${[p.poi.peaks && `Gipfel aus ${src(PEAKS_OSM_MAX_M)}`, p.poi.places && `Orte aus ${src(PLACES_OSM_MAX_M)}`].filter(Boolean).join(', ')}.`
     : 'Gipfel als kleines Dreieck, Orte als Punkt – jeweils mit Namen, erhaben auf dem Gelände.';
+  $('liftBox').hidden = !p.lifts.enabled;
+  $('liftInfo').textContent = p.groundWidth > LIFTS_MAX_M
+    ? `Skilifte nur bis ${fmtInt(LIFTS_MAX_M / 1000)} km Kartenbreite – darüber wären sie nur ein paar Millimeter lang.`
+    : 'Lifte und Seilbahnen aus OpenStreetMap, 0,6 mm erhaben, Linie 0,8 mm, Stationen als kleine Quadrate. In eigener Farbe kosten sie am Hang einen Farbwechsel je Schicht, in Landfarbe keinen.';
   const det = effectiveDetail(p);
   $('detailInfo').textContent = p.detail === 'auto'
     ? `Jetzt: ${{ high: 'hoch', mid: 'mittel' }[det]}${det === 'mid' ? ' – auf diesem Gerät rechnet das etwa doppelt so schnell; für den Druck reicht es meist' : ''}.`
@@ -279,17 +300,69 @@ function extrasUI() {
   $('mountInfo').textContent = mi.join(' ') || 'Schlüssellöcher: zwei oben links und rechts im Rahmen, Schraubenkopf bis 8 mm. Standfüße: Karte steht 12° nach hinten geneigt; neben dem unteren Text bleibt Platz für die Füße.';
 }
 
-/** Höhenstufen: Grenzen in Prozent, mit Metern, wenn das letzte Modell zum Ausschnitt passt. */
+/** Schnee und Fels: Grenzen in Metern (automatisch nach Breitengrad), Anteil weiß bzw. grau, wenn Höhen bekannt sind. */
 function zonesUI() {
-  const z = S.params.zones;
-  $('zoneBox').hidden = !z.enabled;
-  segSet('zoneLevels', String(z.levels));
-  $('lblZ2').hidden = z.levels < 2;
-  const r = S.lastRange && sameArea(S.lastRange.key, 0.05) ? S.lastRange : null;
-  const lab = (t) => `${fmt(t)} %${r ? ` · ab ${fmtInt(r.lo + (t / 100) * (r.hi - r.lo))} m` : ''}`;
-  $('zoneT1V').textContent = lab(z.t1);
-  $('zoneT2V').textContent = lab(z.t2);
-  $('zoneInfo').textContent = `Prozent der Höhe zwischen tiefstem und höchstem Land im Ausschnitt (0 % = tiefster Punkt). ${r ? `Gelände hier: ${fmtInt(r.lo)} bis ${fmtInt(r.hi)} m.` : 'Die Meter stehen hier nach dem ersten Erzeugen.'} Jede Grenze kostet nur einen Farbwechsel.`;
+  const p = S.params, L = snowLines(p);
+  $('snowBox').hidden = !p.snow.enabled;
+  $('rockBox').hidden = !p.rock.enabled;
+  segSet('snowMode', p.snow.auto ? 'auto' : 'm');
+  segSet('rockMode', p.rock.auto ? 'auto' : 'm');
+  for (const [id, v] of [['snowM', L.snow], ['snowMn', L.snow], ['rockM', L.rock], ['rockMn', L.rock]]) if (document.activeElement !== $(id)) $(id).value = v;
+  const H = S.heights && sameArea(S.heights.key, 0.05) ? S.heights : null;
+  const lat = fmt(Math.abs(p.center.lat), 1) + (p.center.lat >= 0 ? '° N' : '° S');
+  const share = (m) => (H ? H.elev.filter((e) => e >= m).length / Math.max(1, H.elev.length) : null);
+  const pct = (x) => (x < 0.001 ? '0 %' : x < 0.01 ? 'unter 1 %' : `${fmt(x * 100)} %`);
+  let t = p.snow.auto ? `Automatisch für ${lat}: ${fmtInt(L.snow)} m (Schneegrenze; Alpen knapp unter 3.000 m, Norwegen 900–1.600 m).` : `Eigene Höhe: ${fmtInt(L.snow)} m – automatisch wären es ${fmtInt(autoSnowLine(p.center.lat))} m.`;
+  if (H) {
+    const sh = share(L.snow);
+    if (sh > 0.002) t += ` Weiß wird etwa ${pct(sh)} des Landes.`;
+    else if (p.snow.peaks) { const pm = peakSnowLine(H.elev, p.snow.share || 15); t += ` Nichts reicht so hoch (höchster Punkt ${fmtInt(H.hi)} m) – weiß werden die Gipfel ab etwa ${fmtInt(pm)} m (${pct(share(pm))} des Landes).`; }
+    else t += ` Nichts reicht so hoch (höchster Punkt ${fmtInt(H.hi)} m) – keine weißen Gipfel.`;
+  }
+  $('snowInfo').textContent = t;
+  let r = p.rock.auto ? `Automatisch für ${lat}: ${fmtInt(L.rock)} m (Baumgrenze; Alpen etwa 1.700–2.200 m).` : `Eigene Höhe: ${fmtInt(L.rock)} m – automatisch wären es ${fmtInt(autoTreeLine(p.center.lat))} m.`;
+  if (H) r += ` Grau wird etwa ${pct(Math.max(0, share(L.rock) - (p.snow.enabled ? share(L.snow) : 0)))} des Landes.`;
+  $('rockInfo').textContent = r;
+  $('heightInfo').textContent = H ? `Gelände im Ausschnitt: ${fmtInt(H.lo)} bis ${fmtInt(H.hi)} m (geprüft${H.fromModel ? ' beim letzten Erzeugen' : ''}).` : 'Lädt die Höhendaten und zeigt vorab, wie viel weiß bzw. grau wird – auch beim Schieben der Regler.';
+  $('btnHeights').hidden = !(p.snow.enabled || p.rock.enabled);
+}
+
+/** Höhen im Ausschnitt (Stichprobe aus den geladenen Höhendaten) für die Vorab-Anzeige von Schnee und Fels. */
+function sampleHeights(plan, dem, fromModel = false) {
+  const sample = makeSampler(dem);
+  const { innerW, innerH } = plan.dims, n = 90, elev = [];
+  const inShape = (x, y) => (S.params.shape === 'circle' ? Math.hypot(x / (innerW / 2), y / (innerW / 2)) <= 1 : true);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1) - 0.5) * innerW, y = (j / (n - 1) - 0.5) * innerH;
+    if (!inShape(x, y)) continue;
+    const [lat, lon] = plan.proj.toLatLon(x, y);
+    const e = sample(lat, lon);
+    if (Number.isFinite(e) && e > 0.5) elev.push(e); // Meer grob ausgenommen
+  }
+  if (!elev.length) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const e of elev) { if (e < lo) lo = e; if (e > hi) hi = e; }
+  return { elev, lo, hi, key: areaKey(), fromModel };
+}
+
+async function checkHeights() {
+  if (S.busy) return;
+  fromUI();
+  setBusy(true);
+  const abort = new AbortController();
+  S.abort = abort;
+  try {
+    const P = { ...S.params, detail: 'low' };
+    const plan = planGeometry(P);
+    const dem = await ensureDem(plan, abort.signal);
+    S.heights = sampleHeights(plan, dem);
+    zonesUI();
+  } catch (e) {
+    if (e.name !== 'AbortError') { $('err').textContent = e.message; $('err').hidden = false; }
+  } finally {
+    setBusy(false);
+    S.abort = null;
+  }
 }
 
 /** Ausschnitt merken bzw. prüfen, ob ein gemerkter Ausschnitt noch ungefähr passt (Mitte bis tol × Breite verschoben). */
@@ -399,19 +472,25 @@ function gpxInfo() {
   $('gpxInfo').textContent = `${t.name || 'Strecke'}: ${fmtInt(t.points)} Punkte. ${lines.join(' · ')}${extra.length ? ` (${extra.join('; ')})` : ''}`;
 }
 
-/** Eigene Farbe für eine Rolle (Höhenstufe, Strecke, Markierung, Gipfel und Orte): fehlt sie, ein Filament ergänzen. */
+/** Eigene Farbe für eine Rolle (Schnee, Fels, Strecke, Markierung, Gipfel und Orte, Skilifte): fehlt sie, ein Filament ergänzen. */
 function ensureRoleColor(role) {
   const p = S.params;
-  const avoid = role === 'zone2' ? [p.slots.zone1] : [p.slots.land, ...(role === 'zone1' ? [] : [p.slots.water])];
+  // Schnee und Fels nie in Land- oder Wasserfarbe; Linien und Zeichen nur nicht in Landfarbe (Wasserfarbe darf
+  // bleiben, wenn eine Vorlage sie so gewählt hat, z. B. Skilifte blau bei „Alpin“)
+  const terrain = role === 'snow' || role === 'rock';
+  const avoid = terrain ? [p.slots.land, p.slots.water] : [p.slots.land];
+  if (role === 'snow' && p.rock.enabled) avoid.push(p.slots.rock);
+  if (role === 'rock' && p.snow.enabled) avoid.push(p.slots.snow);
   if (!avoid.includes(p.slots[role]) && p.slots[role] <= p.filaments.length) return;
   const [color, label] = ROLE_COLOR[role];
-  const same = p.filaments.findIndex((f, i) => f.color.toUpperCase() === color && !avoid.includes(i + 1));
+  const same = p.filaments.findIndex((f, i) => f.color.toUpperCase() === color && !avoid.includes(i + 1) && (terrain || i + 1 !== p.slots.water));
   if (same >= 0) p.slots[role] = same + 1;
   else if (p.filaments.length < 4) {
-    p.filaments.push({ color, label, kind: p.filaments[0].kind || 'PLA' });
+    p.filaments.push({ color, label, kind: p.filaments[0].kind || 'PLA-Matte' });
     p.slots[role] = p.filaments.length;
   } else {
-    const free = p.filaments.map((_, i) => i + 1).find((i) => !avoid.includes(i));
+    const ids = p.filaments.map((_, i) => i + 1);
+    const free = ids.find((i) => !avoid.includes(i) && i !== p.slots.water) || ids.find((i) => !avoid.includes(i));
     if (free) p.slots[role] = free;
   }
   $('preset').value = '';
@@ -516,11 +595,11 @@ function summaries() {
   const set = (n, t) => { const el = document.querySelector(`[data-sum="${n}"]`); if (el) el.textContent = t; };
   set(1, `${p.name || 'ohne Name'} · ${fmt(p.groundWidth / 1000, p.groundWidth < 1e4 ? 1 : 0)} km${p.land.keepOnly ? ' · nur Mitte' : p.land.drop.length ? ` · ${p.land.drop.length} ausgeblendet` : ''}`);
   set(2, `${{ square: 'Quadrat', rect: 'Rechteck', circle: 'Kreis', hex: 'Sechseck' }[p.shape]} ${p.shape === 'rect' ? `${p.width} × ${p.height}` : p.width} mm`);
-  set(3, (p.relief.mode === 'height' ? `${fmt(p.relief.height, 1)} mm Relief` : p.relief.mode === 'auto' ? `automatisch, ${fmtFactor(autoFactor(p.groundWidth))}` : fmtFactor(chosenFactor(p))) + (p.zones.enabled ? ` · ${p.zones.levels} Höhenstufe${p.zones.levels > 1 ? 'n' : ''}` : ''));
+  set(3, (p.relief.mode === 'height' ? `${fmt(p.relief.height, 1)} mm Relief` : p.relief.mode === 'auto' ? `automatisch, ${fmtFactor(autoFactor(p.groundWidth))}` : fmtFactor(chosenFactor(p))) + (p.snow.enabled ? ` · Schnee ab ${fmtInt(snowLines(p).snow)} m` : '') + (p.rock.enabled ? ` · Fels ab ${fmtInt(snowLines(p).rock)} m` : ''));
   set(4, [p.water.sea && 'Meer', p.water.lakes && 'Seen', p.water.rivers !== 'off' && (p.water.rivers === 'color' ? 'Flüsse' : 'Flüsse eingetieft')].filter(Boolean).join(', ') || 'keine');
   set(5, p.frame.enabled ? [p.text.top, p.text.bottom].filter((s) => s && s.trim()).join(' / ') || 'Rahmen ohne Text' : 'ohne Rahmen');
   set(6, p.filaments.map((f) => f.label).join(', '));
-  set(8, [p.poi.peaks && `${p.poi.peakCount} Gipfel`, p.poi.places && `${p.poi.placeCount} Orte`, p.mark.enabled && { heart: 'Herz', star: 'Stern', pin: 'Pin', dot: 'Punkt' }[p.mark.shape]].filter(Boolean).join(', ') || 'aus');
+  set(8, [p.poi.peaks && `${p.poi.peakCount} Gipfel`, p.poi.places && `${p.poi.placeCount} Orte`, p.lifts.enabled && 'Skilifte', p.mark.enabled && { heart: 'Herz', star: 'Stern', pin: 'Pin', dot: 'Punkt' }[p.mark.shape]].filter(Boolean).join(', ') || 'aus');
   set(7, p.gpx.enabled ? (S.track ? `${p.gpx.name || 'Strecke'} · ${{ color: 'farbig', raise: 'erhaben', carve: 'eingetieft' }[p.gpx.style]}` : 'keine Datei') : 'aus');
 }
 
@@ -532,6 +611,11 @@ function renderFilaments() {
     sel.add(new Option('– eigene Farben –', ''));
     for (const [k, v] of Object.entries(PRESETS)) sel.add(new Option(v.label, k));
   }
+  // Vorlage anzeigen, wenn Farben und Zuordnung (noch) dazu passen
+  const match = Object.entries(PRESETS).find(([, v]) => v.filaments.length === p.filaments.length
+    && v.filaments.every(([c], i) => c.toUpperCase() === String(p.filaments[i].color).toUpperCase())
+    && ['land', 'water', 'frame', 'text'].every((k) => v.slots[k] === p.slots[k]));
+  sel.value = match ? match[0] : '';
   const t = $('fils');
   t.innerHTML = '';
   p.filaments.forEach((f, i) => {
@@ -592,7 +676,9 @@ function applyPreset(key) {
   if (!pr) return;
   S.params.filaments = pr.filaments.map(([color, label, kind]) => ({ color, label, kind }));
   S.params.slots = { ...pr.slots };
-  if (pr.zones) { S.params.zones.enabled = true; S.params.zones.levels = pr.zones; toUI(); }
+  S.params.snow.enabled = pr.snow;
+  S.params.rock.enabled = pr.rock;
+  toUI();
   renderFilaments();
   recolor();
   changed();
@@ -726,6 +812,16 @@ async function ensureWater(plan, signal) {
   return w;
 }
 
+async function ensureLifts(plan, signal) {
+  const p = S.params;
+  if (!p.lifts.enabled || p.groundWidth > LIFTS_MAX_M) return null;
+  if (S.lifts && covers(S.lifts.bbox, plan.bbox)) return S.lifts.list;
+  const bbox = expand(plan.bbox, 0.02);
+  const list = await fetchLifts(bbox, { signal, busy: (t) => busy(t, 0.28) });
+  S.lifts = { bbox, list };
+  return list;
+}
+
 async function ensurePois(plan, signal) {
   const p = S.params;
   if (!p.poi.peaks && !p.poi.places) return null;
@@ -774,6 +870,11 @@ async function build() {
     const dem = await ensureDem(plan, abort.signal);
     const water = await ensureWater(plan, abort.signal);
     let pois = null;
+    let lifts = null;
+    try { lifts = await ensureLifts(plan, abort.signal); } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      S.poiWarning = 'Skilifte nicht geladen – ' + e.message;
+    }
     try { pois = await ensurePois(plan, abort.signal); } catch (e) {
       if (e.name === 'AbortError') throw e;
       S.poiWarning = 'Gipfel und Orte nicht geladen – ' + e.message;
@@ -784,11 +885,11 @@ async function build() {
     const t0 = performance.now();
     if (S.params.gpx.enabled && !S.track) throw new Error('Strecke (GPX) ist eingeschaltet, aber es ist keine GPX-Datei geladen.');
     const track = S.params.gpx.enabled ? S.track : null;
-    const res = await runWorker({ type: 'build', params: P, dem, water, track, pois }, [], (m) => busy(`${m.step} …`, 0.3 + m.frac * 0.68));
+    const res = await runWorker({ type: 'build', params: P, dem, water, track, pois, lifts }, [], (m) => busy(`${m.step} …`, 0.3 + m.frac * 0.68));
     res.warnings = [...(S.demWarnings || []).map((w) => 'Amtliches Gelände nicht genutzt – ' + w), ...(S.poiWarning ? [S.poiWarning] : []), ...res.warnings];
     S.poiWarning = null;
     S.built = { ...res, params: JSON.parse(JSON.stringify(S.params)), detail: P.detail, ms: performance.now() - t0 };
-    S.lastRange = { lo: res.meta.lo, hi: res.meta.hi, key: areaKey() };
+    if (S.dem) { const h = sampleHeights(plan, S.dem, true); if (h) S.heights = h; }
     showResult();
     zonesUI();
     S.preview.show(res.meshes, S.params.filaments.map((f) => f.color));
@@ -823,7 +924,8 @@ function showResult() {
   add('Überhöhung', `${fmtFactor(m.exaggeration)}${m.reliefMode === 'auto' ? ' (automatisch)' : ''} · Relief ${fmt(m.reliefMM, 1)} mm`);
   add('Gelände', `${fmtInt(m.lo)} bis ${fmtInt(m.hi)} m${m.sea ? ' (Meer = 0 m)' : ''}`);
   add('Gewässer', [m.sea && 'Meer', m.lakes && `${m.lakes} Seen (${m.flatLakes} eben)`, m.rivers && 'Flüsse'].filter(Boolean).join(', ') || 'keine');
-  if (m.zones && m.zones.length) add('Höhenstufen', m.zones.map((z) => `ab ${fmtInt(z.m)} m (${z.pct} %) F${z.slot}`).join(', '));
+  if (m.zones && m.zones.length) add('Schnee und Fels', m.zones.map((z) => `${z.key === 'snow' ? 'Schnee' : 'Fels'} ab ${fmtInt(z.m)} m${z.peaks ? ' (Gipfel trotzdem weiß)' : z.auto ? ' (automatisch)' : ''} – ${z.share < 0.1 ? 'kein' : `${fmt(z.share, z.share < 10 ? 1 : 0)} % des`} Landes, F${z.slot}${z.specks ? `, ${z.specks} winzige Flecken weggelassen` : ''}`).join('; '));
+  if (m.lifts) add('Skilifte', `${m.lifts.count} eingezeichnet${m.lifts.total > m.lifts.count ? ` (${m.lifts.total - m.lifts.count} zu kurz bzw. Schlepplifte aus)` : ''}`);
   if (m.land && m.land.dropped) add('Landmassen', `${m.land.dropped} von ${m.land.total} ausgeblendet`);
   if (m.poi) add('Gipfel und Orte', [...m.poi.peaks, ...m.poi.places].join(', ') || 'keine im Ausschnitt');
   if (m.mark) add('Markierung', `${{ heart: 'Herz', star: 'Stern', pin: 'Pin', dot: 'Punkt' }[m.mark.shape] || m.mark.shape}, ${fmt(p.mark.size)} mm`);
@@ -842,6 +944,7 @@ function showResult() {
   if ((m.demCredits || [null]).includes(null)) cr.push('Höhendaten: Terrain Tiles (Mapzen, AWS Open Data). Europe terrain data produced using Copernicus data and information funded by the European Union – EU-DEM layers. SRTM, GMTED2010 and 3DEP terrain data courtesy of the U.S. Geological Survey. Global ETOPO1 terrain data: U.S. National Oceanic and Atmospheric Administration. (Weitere Länder: DATENQUELLEN.md)');
   if (m.source === 'osm') cr.push('Gewässer: © OpenStreetMap-Mitwirkende, verfügbar unter der Open Database License (ODbL), openstreetmap.org/copyright');
   else if (m.source) cr.push('Gewässer: Natural Earth (naturalearthdata.com), gemeinfrei');
+  if (m.lifts && m.source !== 'osm') cr.push('Skilifte: © OpenStreetMap-Mitwirkende, verfügbar unter der Open Database License (ODbL), openstreetmap.org/copyright');
   if (m.poi && S.pois) {
     if (S.pois.sources.includes('osm') && m.source !== 'osm') cr.push('Gipfel und Orte: © OpenStreetMap-Mitwirkende, verfügbar unter der Open Database License (ODbL), openstreetmap.org/copyright');
     if (S.pois.sources.includes('ne') && !(m.source && m.source !== 'osm')) cr.push('Gipfel und Orte: Natural Earth (naturalearthdata.com), gemeinfrei');
@@ -923,12 +1026,26 @@ function wire() {
     $('preset').value = '';
     renderFilaments(); changed();
   };
-  for (const id of ['name', 'width', 'height', 'reliefF', 'base', 'smooth', 'official', 'detail', 'zonesOn', 'pkOn', 'pkCount', 'pkNames', 'plOn', 'plCount', 'plNames', 'mkOn', 'gpxOn', 'gpxStyle', 'gpxWidth', 'gpxMarkers', 'gpxName', 'gpxDate', 'gsDist', 'gsElev', 'gsTime', 'gsDate', 'keyOn', 'feetOn', 'wSea', 'wLakes', 'wRivers', 'wRiverW', 'wStreams', 'frameOn', 'frameW', 'frameH', 'textTop', 'textBottom', 'font', 'backOn', 'backCustom']) {
+  for (const id of ['name', 'width', 'height', 'reliefF', 'base', 'smooth', 'official', 'detail', 'snowOn', 'snowPeaks', 'rockOn', 'liftOn', 'liftDrag', 'pkOn', 'pkCount', 'pkNames', 'plOn', 'plCount', 'plNames', 'mkOn', 'gpxOn', 'gpxStyle', 'gpxWidth', 'gpxMarkers', 'gpxName', 'gpxDate', 'gsDist', 'gsElev', 'gsTime', 'gsDate', 'keyOn', 'feetOn', 'wSea', 'wLakes', 'wRivers', 'wRiverW', 'wStreams', 'frameOn', 'frameW', 'frameH', 'textTop', 'textBottom', 'font', 'backOn', 'backCustom']) {
     $(id).addEventListener('change', () => { changed(); if (['width', 'height', 'frameOn', 'frameW'].includes(id)) drawArea(true); });
   }
-  $('zonesOn').addEventListener('change', () => { if ($('zonesOn').checked) { S.params.zones.enabled = true; ensureRoleColor('zone1'); if (S.params.zones.levels >= 2) ensureRoleColor('zone2'); } });
-  for (const b of $('zoneLevels').querySelectorAll('button')) b.onclick = () => { S.params.zones.levels = +b.dataset.v; if (S.params.zones.levels >= 2) ensureRoleColor('zone2'); changed(); };
-  for (const id of ['zoneT1', 'zoneT2']) { $(id).oninput = () => { fromUI(); zonesUI(); }; $(id).onchange = changed; }
+  $('snowOn').addEventListener('change', () => { if ($('snowOn').checked) { S.params.snow.enabled = true; ensureRoleColor('snow'); } });
+  $('rockOn').addEventListener('change', () => { if ($('rockOn').checked) { S.params.rock.enabled = true; ensureRoleColor('rock'); } });
+  $('liftOn').addEventListener('change', () => { if ($('liftOn').checked) ensureRoleColor('lift'); });
+  for (const key of ['snow', 'rock']) {
+    for (const b of $(key + 'Mode').querySelectorAll('button')) b.onclick = () => {
+      const o = S.params[key];
+      if (b.dataset.v === 'm' && o.auto) o.m = snowLines(S.params)[key];
+      o.auto = b.dataset.v === 'auto';
+      changed();
+    };
+    // Regler und Zahl: Anfassen schaltet auf „Eigene Höhe“
+    const set = (v) => { const o = S.params[key]; o.auto = false; o.m = Math.max(0, Math.min(8000, Math.round(+v / 10) * 10)); zonesUI(); summaries(); };
+    $(key + 'M').oninput = () => set($(key + 'M').value);
+    $(key + 'M').onchange = changed;
+    $(key + 'Mn').onchange = () => { set($(key + 'Mn').value); changed(); };
+  }
+  $('btnHeights').onclick = checkHeights;
   $('pkOn').addEventListener('change', () => { if ($('pkOn').checked) ensureRoleColor('poi'); });
   $('plOn').addEventListener('change', () => { if ($('plOn').checked) ensureRoleColor('poi'); });
   $('mkOn').addEventListener('change', () => {

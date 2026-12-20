@@ -3,6 +3,7 @@
 # Aufruf: python3 test/browser_test.py [szenario]
 #   szenario: gebirge | real | amtlich | v2 | europa | kreis | v3 (Europa ohne fremde Landmassen, Höhenstufen,
 #   Gipfel/Orte aus Natural Earth, Herz) | gipfel (Harz, Gipfel/Orte aus OSM) | mobil (Handy, Küste antippen)
+#   | v4 (Alpen 300 km, Vorlage Alpin, Schnee und Fels automatisch, Höhen prüfen) | lifte (Harz 30 km, Skilifte, Gipfel trotzdem weiß)
 import io, json, math, os, re, sys, threading, time, http.server, socketserver, functools
 import numpy as np
 from PIL import Image
@@ -63,6 +64,11 @@ def overpass_json():
             {'type': 'way', 'ref': 5, 'role': 'inner', 'geometry': inner}]},
         {'type': 'way', 'id': 6, 'tags': {'waterway': 'river', 'name': 'Testfluss'}, 'nodes': list(range(500, 620)), 'geometry': river},
     ]}
+
+def lift_json():
+    # zwei Lifte am Brocken-Buckel (Sessellift, Schlepplift) und ein zu kurzer Seillift
+    L = [('chair_lift', [(51.735, 10.585), (51.772, 10.598)]), ('t-bar', [(51.80, 10.70), (51.79, 10.665)]), ('rope_tow', [(51.76, 10.55), (51.7602, 10.5503)])]
+    return {'version': 0.6, 'elements': [{'type': 'way', 'id': 7000 + i, 'tags': {'aerialway': k, 'name': f'Lift {i}'}, 'geometry': [{'lat': a, 'lon': b} for a, b in pts]} for i, (k, pts) in enumerate(L)]}
 
 def poi_json():
     # Testgipfel und -orte um den Harz
@@ -126,6 +132,9 @@ def route(r):
     if 'overpass' in url or 'kumi.systems' in url or 'mail.ru' in url:
         stats['overpass'] += 1
         body = r.request.post_data or ''
+        if 'aerialway' in body:
+            stats['lift'] = stats.get('lift', 0) + 1
+            return r.fulfill(status=200, body=json.dumps(lift_json()), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
         if 'peak' in body or 'place' in body:
             stats['poi'] = stats.get('poi', 0) + 1
             return r.fulfill(status=200, body=json.dumps(poi_json()), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
@@ -186,7 +195,8 @@ def main():
             page.click('#stG summary')
             page.set_input_files('#gpxFile', gpx)
             page.wait_for_function("document.getElementById('gpxInfo').textContent.includes('Brockenrunde')")
-            page.click('#st3 summary'); page.check('#zonesOn')
+            page.click('#st3 summary'); page.check('#snowOn')
+            page.fill('#snowMn', '900'); page.dispatch_event('#snowMn', 'change')
             page.click('#st5 summary'); page.check('#keyOn'); page.check('#feetOn')
             page.fill('#textBottom', 'HARZ 2026'); page.dispatch_event('#textBottom', 'change')
         elif SZ == 'europa':
@@ -215,7 +225,7 @@ def main():
             page.mouse.click(pt[0], pt[1])
             print('nach Klick', page.evaluate("() => JSON.stringify(window.__topo.params.land).slice(0, 300)"))
             page.screenshot(path=f'{OUT}/ui_{SZ}_landmassen.png')
-            page.click('#st3 summary'); page.check('#zonesOn'); page.click('#zoneLevels button[data-v="2"]')
+            page.click('#st3 summary'); page.check('#snowOn'); page.check('#rockOn')
             page.click('#stP summary'); page.check('#pkOn'); page.check('#plOn'); page.check('#mkOn')
             page.evaluate("() => { const S = window.__topo; S.params.mark.lat = 54.09; S.params.mark.lon = 12.13; }")
             page.click('#st5 summary'); page.fill('#textTop', 'EUROPA'); page.dispatch_event('#textTop', 'change')
@@ -223,8 +233,8 @@ def main():
             page.fill('#q', 'Harz'); page.click('#btnSearch')
             page.wait_for_selector('#results li'); page.click('#results li')
             page.fill('#km', '50'); page.dispatch_event('#km', 'change')
-            page.click('#st3 summary'); page.check('#zonesOn')
-            page.fill('#zoneT1', '45'); page.dispatch_event('#zoneT1', 'change')
+            page.click('#st3 summary'); page.check('#snowOn')
+            page.fill('#snowMn', '850'); page.dispatch_event('#snowMn', 'change')
             page.click('#stP summary'); page.check('#pkOn'); page.check('#plOn'); page.check('#mkOn'); page.click('#mkShape button[data-v="star"]')
         elif SZ == 'mobil':
             # Handy: Küste mit Inseln (Natural Earth), Insel antippen, Höhenstufe, Bauen mit Detailgrad „mittel“
@@ -245,14 +255,42 @@ def main():
             time.sleep(0.3)
             print('nach Antippen', page.evaluate("() => JSON.stringify(window.__topo.params.land)"))
             page.screenshot(path=f'{OUT}/ui_{SZ}_insel_aus.png')
-            page.tap('#st3 summary'); page.check('#zonesOn')
+            page.tap('#st3 summary'); page.check('#snowOn'); page.check('#snowPeaks')
             time.sleep(0.5)
             page.screenshot(path=f'{OUT}/ui_{SZ}_relief.png')
+            page.evaluate("document.getElementById('snowBox').scrollIntoView({ block: 'center' })")
+            time.sleep(0.3)
+            ov3 = page.evaluate("""() => [...document.querySelectorAll('#st3 *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.id || e.tagName).slice(0, 5)""")
+            print('Relief zu breit', ov3)
+            page.screenshot(path=f'{OUT}/ui_{SZ}_schnee.png')
             page.tap('#st6 summary')
             time.sleep(0.5)
             page.screenshot(path=f'{OUT}/ui_{SZ}_farben.png')
             ov = page.evaluate("""() => { const w = document.documentElement.scrollWidth; return { scrollWidth: w, inner: innerWidth, wide: [...document.querySelectorAll('#side *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 5).map((e) => e.id || e.tagName) }; }""")
             print('Breite', ov)
+        elif SZ == 'v4':
+            # Alpen 300 km, Vorlage Alpin (Grün, Blau, Fels grau, Weiß), Schnee und Fels automatisch, Höhen vorab prüfen
+            page.evaluate("""() => { const S = window.__topo; S.params.center = { lat: 46.6, lon: 10.0 }; }""")
+            page.fill('#km', '300'); page.dispatch_event('#km', 'change')
+            page.fill('#name', 'Alpen'); page.dispatch_event('#name', 'change')
+            page.click('#st6 summary'); page.select_option('#preset', 'alpin')
+            page.click('#st3 summary')
+            page.click('#btnHeights')
+            page.wait_for_function("window.__topo.heights && !window.__topo.busy", timeout=120000)
+            print('Vorab', page.inner_text('#snowInfo'), '|', page.inner_text('#rockInfo'), '|', page.inner_text('#heightInfo'))
+            page.fill('#snowM', '2500'); page.dispatch_event('#snowM', 'input')
+            print('Regler 2500', page.inner_text('#snowInfo'))
+            page.click('#snowMode button[data-v="auto"]')
+            print('wieder automatisch', page.evaluate("() => JSON.stringify(window.__topo.params.snow)"))
+            page.screenshot(path=f'{OUT}/ui_{SZ}_relief.png')
+        elif SZ == 'lifte':
+            # Harz 30 km: Skilifte (Schlepplifte aus und wieder an), Schnee automatisch (2.400 m) mit „Gipfel trotzdem weiß“
+            page.fill('#q', 'Harz'); page.click('#btnSearch')
+            page.wait_for_selector('#results li'); page.click('#results li')
+            page.fill('#km', '30'); page.dispatch_event('#km', 'change')
+            page.click('#st3 summary'); page.check('#snowPeaks')
+            page.click('#stP summary'); page.check('#liftOn')
+            print('Farben', page.evaluate("() => JSON.stringify({ f: window.__topo.params.filaments.map((f) => f.label + ' ' + f.kind), s: window.__topo.params.slots })"))
         page.screenshot(path=f'{OUT}/ui_{SZ}_vorher.png')
         t0 = time.time()
         page.click('#btnBuild') if SZ != 'mobil' else page.tap('#btnBuild')
@@ -264,7 +302,7 @@ def main():
         credits = page.text_content('#credits') or ''
         time.sleep(1.0)
         page.screenshot(path=f'{OUT}/ui_{SZ}_3d.png')
-        meta = page.evaluate("() => window.__topo.built && JSON.stringify({ zones: window.__topo.built.meta.zones, land: window.__topo.built.meta.land, poi: window.__topo.built.meta.poi, mark: window.__topo.built.meta.mark, cell: window.__topo.built.meta.cell, detail: window.__topo.built.detail })")
+        meta = page.evaluate("() => window.__topo.built && JSON.stringify({ zones: window.__topo.built.meta.zones, lifts: window.__topo.built.meta.lifts, land: window.__topo.built.meta.land, poi: window.__topo.built.meta.poi, mark: window.__topo.built.meta.mark, cell: window.__topo.built.meta.cell, detail: window.__topo.built.detail })")
         print('Meta', meta)
         files = {}
         if not err:

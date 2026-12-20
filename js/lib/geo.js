@@ -1,5 +1,5 @@
+// Übernommen aus dem Generator 3D-Shop (Stadtkarte, github.com/fbw159/Generator_3D-Shop, Stand 18.12.2026, Version 2.9.3); nur Importe angepasst.
 // geo.js – 2D/3D-Grundlagen auf Basis von manifold-3d (WASM).
-// Übernommen aus dem Generator 3D-Shop (Stadtkarte, github.com/fbw159/Generator_3D-Shop, Stand 12.12.2026); nur Importe angepasst.
 // Alle Maße in Millimetern, Z = 0 ist das Druckbett, Y zeigt auf der Karte nach oben.
 // Manifold-Objekte leben im WASM-Speicher. Jede Hilfsfunktion meldet ihr Ergebnis
 // bei einem Sammler an; nach einem Bauvorgang gibt freeAll() alles frei, was nicht
@@ -204,6 +204,21 @@ export function clean2(cs, minArea = 0.08) {
   return track(new (wasm().CrossSection)(keep, 'Positive'));
 }
 
+/** Fläche ohne Löcher: nur die Außenumrisse (z. B. Fußabdruck des Pins samt Loch im Kopf). */
+export function filled2(cs) {
+  if (cs.isEmpty()) return cs;
+  const outer = cs.toPolygons().filter((p) => {
+    let a = 0;
+    for (let i = 0, n = p.length; i < n; i++) {
+      const q = p[i], r = p[(i + 1) % n];
+      a += q[0] * r[1] - r[0] * q[1];
+    }
+    return a > 0;
+  });
+  if (!outer.length) return empty2();
+  return track(new (wasm().CrossSection)(outer, 'Positive'));
+}
+
 /** Druckgerecht glätten: Stege und Spitzen < w verschwinden, Kerben < w werden gefüllt. */
 export function printable(cs, w = 0.5, minArea = 0.08) {
   const o = opened(cs, w);
@@ -297,10 +312,13 @@ export function bbox3(m) {
 }
 
 /**
- * Splitterkörper (Volumen ~ 0) entfernen. Die Einzelkörper werden im Netz selbst gesucht (Punkte über
- * die Dreiecke verbunden): Manifold.decompose braucht bei Tausenden Körpern sehr lange.
+ * Splitterkörper (Volumen ~ 0) entfernen. Die Einzelkörper werden im Netz selbst gesucht (Dreiecke über
+ * gemeinsame Kanten verbunden): Manifold.decompose braucht bei Tausenden Körpern sehr lange.
+ * Über Kanten, nicht über Punkte: Eine haarfeine Nadel, die einen Körper nur in einem Punkt berührt
+ * (vorgekommen an Gebäudeecken mit genauen Dachflächen), zählt so für sich und fällt weg – über Punkte
+ * verbunden blieb sie am großen Körper hängen und stand als Splitterkörper im Prüfbericht.
  */
-export function clean3(m, minVol = 0.02) {
+export function clean3(m, minVol = 0.02, pass = 0) {
   if (m.isEmpty()) return m;
   const mesh = m.getMesh();
   const np = mesh.numProp, P = mesh.vertProperties, T0 = mesh.triVerts;
@@ -314,20 +332,24 @@ export function clean3(m, minVol = 0.02) {
     for (let k = 0; k < mf.length; k++) canon[mf[k]] = mt[k];
     T = Uint32Array.from(T0, (v) => canon[v]);
   }
-  const parent = new Int32Array(nv);
-  for (let i = 0; i < nv; i++) parent[i] = i;
+  const parent = new Int32Array(nt);
+  for (let i = 0; i < nt; i++) parent[i] = i;
   const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const edges = new Map();
   for (let t = 0; t < nt; t++) {
-    const a = find(T[t * 3]), b = find(T[t * 3 + 1]), c = find(T[t * 3 + 2]);
-    if (a !== b) parent[a] = b;
-    const b2 = find(b);
-    if (c !== b2) parent[c] = b2;
+    for (let e = 0; e < 3; e++) {
+      const a = T[t * 3 + e], b = T[t * 3 + ((e + 1) % 3)];
+      const k = a < b ? a * nv + b : b * nv + a;
+      const o = edges.get(k);
+      if (o === undefined) edges.set(k, t);
+      else { const r1 = find(t), r2 = find(o); if (r1 !== r2) parent[r1] = r2; }
+    }
   }
   const vol = new Map();
   for (let t = 0; t < nt; t++) {
     const i0 = T[t * 3] * np, i1 = T[t * 3 + 1] * np, i2 = T[t * 3 + 2] * np;
     const v6 = P[i0] * (P[i1 + 1] * P[i2 + 2] - P[i1 + 2] * P[i2 + 1]) - P[i0 + 1] * (P[i1] * P[i2 + 2] - P[i1 + 2] * P[i2]) + P[i0 + 2] * (P[i1] * P[i2 + 1] - P[i1 + 1] * P[i2]);
-    const r = find(T[t * 3]);
+    const r = find(t);
     vol.set(r, (vol.get(r) || 0) + v6 / 6);
   }
   if (vol.size < 2) return m;
@@ -339,7 +361,7 @@ export function clean3(m, minVol = 0.02) {
   const map = new Int32Array(nv).fill(-1);
   const vp = [], tv = [];
   for (let t = 0; t < nt; t++) {
-    if (drop.has(find(T[t * 3]))) continue;
+    if (drop.has(find(t))) continue;
     for (let k = 0; k < 3; k++) {
       const v = T[t * 3 + k];
       if (map[v] < 0) { map[v] = vp.length / 3; vp.push(P[v * np], P[v * np + 1], P[v * np + 2]); }
@@ -347,7 +369,10 @@ export function clean3(m, minVol = 0.02) {
     }
   }
   const W = wasm();
-  return track(new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: new Float32Array(vp), triVerts: new Uint32Array(tv) })));
+  const out = track(new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: new Float32Array(vp), triVerts: new Uint32Array(tv) })));
+  // Beim Neuaufbau trennt Manifold Körper, die sich nur in einer Kante oder einem Punkt berührten –
+  // daraus kann ein neuer Splitter werden: noch einmal prüfen
+  return pass < 2 ? clean3(out, minVol, pass + 1) : out;
 }
 
 /**

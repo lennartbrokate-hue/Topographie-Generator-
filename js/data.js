@@ -425,3 +425,24 @@ export async function fetchPois(bbox, groundWidth, opt = {}) {
   out.source = out.sources.includes('osm') ? 'osm' : 'ne';
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Skilifte und Seilbahnen (OpenStreetMap, aerialway)
+// ---------------------------------------------------------------------------
+export const LIFTS_MAX_M = 60000; // darüber sind Lifte kürzer als ein paar Millimeter
+const LIFT_KINDS = ['cable_car', 'gondola', 'mixed_lift', 'chair_lift', 'drag_lift', 't-bar', 'j-bar', 'platter', 'rope_tow'];
+const DRAG_KINDS = new Set(['drag_lift', 't-bar', 'j-bar', 'platter', 'rope_tow']);
+
+/** Lifte im Bereich bbox [s, w, n, e]: [{ pts: [[lon, lat], …], kind, drag, name }] */
+export async function fetchLifts(bbox, opt = {}) {
+  const b = bbox.map((v) => v.toFixed(5)).join(',');
+  const q = `[out:json][timeout:60];\nway["aerialway"~"^(${LIFT_KINDS.join('|')})$"](${b});\nout geom;`;
+  const { json } = await fetchOverpass(q, { ...opt, what: 'Skilifte' });
+  const out = [];
+  for (const el of json.elements || []) {
+    if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
+    const t = el.tags || {};
+    out.push({ pts: el.geometry.map((g) => [g.lon, g.lat]), kind: t.aerialway, drag: DRAG_KINDS.has(t.aerialway), name: t.name || '' });
+  }
+  return out;
+}

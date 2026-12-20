@@ -2,6 +2,14 @@
 
 Wünsche und offene Punkte. Neue Wünsche aus dem Chat hier und im Wissensspeicher (Dokument zum Topografie-Generator) eintragen.
 
+## Version 4 – Umfang (entschieden am 20.12.2026, Lennart) – umgesetzt in 4.0 am 20.12.2026
+
+- **Standardfarben:** Land grün, Wasser blau, weiße Spitzen – aus der Standardpalette (PLA Matte: Grass Green, Marine Blue, Ivory White; Filament bestellt laut Lennart 20.12.2026); Rahmen grün wie das Land, Schrift weiß (keine zusätzlichen Farbwechsel).
+- **Weiße Spitzen ab einer Höhe:** automatisch nach Breitengrad (klimatische Schneegrenze) mit Regler in Metern; „Gipfel trotzdem weiß“, wenn nichts so hoch reicht. Recherche: Alpen knapp unter 3.000 m, Südnorwegen ab ca. 1.200 m an der Küste, Nordnorwegen 870–1.340 m – ein fester Wert für alle passt nicht.
+- **Vorlage „Alpin“** (Grün, Blau, graues Felsband ab Baumgrenze, Weiß) und **Skilifte** als Linie (aus I-018).
+- Dazu: winzige Schneeflecken weglassen, Vorab-Anzeige („Höhen im Ausschnitt prüfen“), Standfüße und Reinigungsturm wie Stadtkarte 2.9.3/2.9.1.
+- Nicht gewählt: steile Felswände ohne Schnee (kostet Wechsel je Schicht), echte Gletscherflächen (Natural Earth 1:10 Mio., alte Daten).
+
 ## Version 3 – Umfang (entschieden am 15.12.2026 abends, Lennart) – umgesetzt in 3.0 am 15.12.2026
 
 - **Handy-tauglich** machen (bisher nicht ausgereift)

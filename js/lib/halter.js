@@ -36,7 +36,9 @@ export function keyholeProfile(kind, cx, cy, rotDeg = 0) {
  * Die Nutwände sind 14 mm hoch (vorher 10 mm). CRADLE_FRONT: vordere Kante des Kreis-Ständers, wenn
  * unten Text steht – der Text sitzt dann kleiner darüber.
  */
-export const FOOT = { length: 76, slotAt: 26, floor: 3, base: 4.5, wall: 3.2, depth: 14, clr: 0.3 };
+// Seit Stadtkarte 2.9.3 (Probedruck 18.12.2026): play = Spiel der Nut gesamt (0,3 mm war Presspassung),
+// gap = vordere Nutwand so viel unter der Rahmeninnenkante.
+export const FOOT = { length: 76, slotAt: 26, floor: 3, base: 4.5, wall: 3.2, depth: 14, clr: 0.3, play: 0.6, gap: 1 };
 export const CRADLE_FRONT = 6;
 
 export function footProfile({ slotW, tilt = 12, depth = FOOT.depth, front = depth, floor = FOOT.floor, wall = FOOT.wall, length = FOOT.length, base = FOOT.base, slotAt = FOOT.slotAt }) {

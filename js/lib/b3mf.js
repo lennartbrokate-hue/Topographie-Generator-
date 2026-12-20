@@ -1,5 +1,5 @@
+// Übernommen aus dem Generator 3D-Shop (Stadtkarte, github.com/fbw159/Generator_3D-Shop, Stand 18.12.2026, Version 2.9.3); nur Importe angepasst.
 // b3mf.js – Bambu-Studio-Projektdatei (.3mf) für den Bambu Lab P1S.
-// Übernommen aus dem Generator 3D-Shop (Stadtkarte, github.com/fbw159/Generator_3D-Shop, Stand 12.12.2026); nur Importe angepasst.
 // JavaScript-Fassung von Modelle/_generator/lib/b3mf.py (gleiche Struktur, gleiche
 // Presets, gleiche IDs/UUID-Muster), damit die Dateien so laden wie die übrigen Modelle.
 //
@@ -88,7 +88,8 @@ function sortedJson(obj) {
 }
 
 /**
- * plates: [{name, objects: [{name, x, y, parts: [{name, slot, positions, indices}]}], tower: [x, y] | null}]
+ * plates: [{name, objects: [{name, x, y, assemble?: [x, y], parts: [{name, slot, positions, indices}]}], tower: [x, y] | null}]
+ *   tower: wipe_tower_x/y (Ursprung des Turms, siehe checks.js towerShape); assemble: Lage in der Zusammenbau-Ansicht
  * filaments: [{color, label, kind}]
  * thumbs: [[png512, png128] | null, ...] je Platte (Uint8Array)
  * Rückgabe: { bytes: Uint8Array, stats }
@@ -156,7 +157,9 @@ export function writeProject({ title, plates, filaments, thumbs = null, descript
     const tx = ox + o.x, ty = oy + o.y, tz = c[2] - zmin;
     const tr = `1 0 0 0 1 0 0 0 1 ${fmt(tx)} ${fmt(ty)} ${fmt(tz)}`;
     buildXml.push(`  <item objectid="${oid}" p:UUID="${hex8(oid)}-b1ec-4553-aec9-835e5b724bb4" transform="${tr}" printable="1"/>\n`);
-    assembleXml.push(`   <assemble_item object_id="${oid}" instance_id="0" transform="${tr}" offset="0 0 0" />\n`);
+    // Zusammenbau-Ansicht: o.assemble = [x, y] in Koordinaten der ersten Platte (sonst wie auf der Druckplatte)
+    const atr = o.assemble ? `1 0 0 0 1 0 0 0 1 ${fmt(o.assemble[0])} ${fmt(o.assemble[1])} ${fmt(tz)}` : tr;
+    assembleXml.push(`   <assemble_item object_id="${oid}" instance_id="0" transform="${atr}" offset="0 0 0" />\n`);
     const extra = Object.entries(o.settings || {}).map(([kk, vv]) => `    <metadata key="${esc(kk)}" value="${esc(vv)}"/>\n`).join('');
     cfgObjXml.push(
       `  <object id="${oid}">\n` +

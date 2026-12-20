@@ -14,8 +14,9 @@ import * as G from './lib/geo.js';
 import { textStraight, textArc, hasFont } from './lib/text.js';
 import { coastWater } from './lib/coast.js';
 import { makeSampler } from './lib/amtlich.js';
-import { swapEstimate, towerEstimate, flushMatrix, BED, EXCLUDE } from './lib/checks.js';
-import { planGeometry, fmtCoord, fmtInt, VERSION, chosenFactor, fmtFactor } from './proj.js';
+import { swapEstimate, towerEstimate, flushMatrix, primeVolume, BED, EXCLUDE, TOWER } from './lib/checks.js';
+import { placeOne } from './lib/platz.js';
+import { planGeometry, fmtCoord, fmtInt, VERSION, chosenFactor, fmtFactor, snowLines } from './proj.js';
 import { KEYHOLE, keyholeProfile, footProfile, FOOT, markerShape } from './lib/halter.js';
 import { trackStats, statLines } from './gpx.js';
 
@@ -485,6 +486,52 @@ function placePois(p, pois, proj, innerCS, markCS, sample, warnings, landAt) {
   };
 }
 
+const SPECK = 1.5; // mm²: kleinere Flecken über einer Farbgrenze bleiben in der Farbe darunter
+
+/**
+ * Bereiche über der Höhe z (Knoten im Modell, kein Meer), ohne Flecken unter minArea mm².
+ * Ergebnis { cs: true (alles behalten) | null (nichts) | CrossSection der behaltenen Flächen, specks }.
+ */
+function keptAbove(Z, g, inside, label, z, minArea) {
+  const { nx, ny, c } = g, N = nx * ny;
+  const on = new Uint8Array(N);
+  for (let q = 0; q < N; q++) on[q] = inside[q] && label[q] !== 1 && Z[q] >= z ? 1 : 0;
+  const comp = new Int32Array(N).fill(-1), stack = new Int32Array(N);
+  const minN = Math.max(1, Math.ceil(minArea / (c * c)));
+  const small = [];
+  let nComp = 0;
+  for (let q0 = 0; q0 < N; q0++) {
+    if (!on[q0] || comp[q0] >= 0) continue;
+    let top = 0, n = 0;
+    const members = [];
+    stack[top++] = q0; comp[q0] = nComp;
+    while (top) {
+      const q = stack[--top], i = q % nx, j = (q - i) / nx;
+      n++; members.push(q);
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ii = i + di, jj = j + dj;
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
+        const r = jj * nx + ii;
+        if (on[r] && comp[r] < 0) { comp[r] = nComp; stack[top++] = r; }
+      }
+    }
+    if (n < minN) small.push(members);
+    nComp++;
+  }
+  if (!nComp || small.length === nComp) return { cs: null, specks: small.length };
+  if (!small.length) return { cs: true, specks: 0 };
+  for (const mem of small) for (const q of mem) on[q] = 0;
+  const F = new Float64Array(N);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const q = j * nx + i;
+    F[q] = i === 0 || j === 0 || i === nx - 1 || j === ny - 1 ? -1 : on[q] ? 1 : -1;
+  }
+  const rings = contours(F, g).filter((r) => r.length >= 3);
+  if (!rings.length) return { cs: null, specks: small.length };
+  // etwas größer, damit der Rand der Fläche (zwischen den Knoten) sicher drin liegt
+  return { cs: G.offset2(G.poly2(rings, 'EvenOdd'), 1.0 * c, 'Round', 16), specks: small.length };
+}
+
 function backText(lines, region, warnings) {
   const L = lines.filter((s) => s && s.trim());
   if (!L.length || !hasFont('fira-b')) return null;
@@ -514,28 +561,7 @@ function backText(lines, region, warnings) {
 // Platte (P1S: 256 × 256 mm, gesperrte Ecke vorne links, Reinigungsturm) – wie Stadtkarte
 // ---------------------------------------------------------------------------
 const rectsHit = (a, b, gap = 0) => a[0] < b[2] + gap && b[0] < a[2] + gap && a[1] < b[3] + gap && b[1] < a[3] + gap;
-const inExclude = (r) => r[0] < EXCLUDE[0] && r[1] < EXCLUDE[1];
 
-function placeOne(bw, bh, tower) {
-  const cands = [];
-  for (let x0 = 2; x0 + bw <= BED - 2; x0 += 2) for (let y0 = 2; y0 + bh <= BED - 2; y0 += 2) cands.push([x0, y0]);
-  cands.sort((a, b) => Math.hypot(a[0] + bw / 2 - BED / 2, a[1] + bh / 2 - BED / 2) - Math.hypot(b[0] + bw / 2 - BED / 2, b[1] + bh / 2 - BED / 2));
-  for (const [x0, y0] of cands) {
-    const r = [x0, y0, x0 + bw, y0 + bh];
-    if (inExclude(r)) continue;
-    if (!tower) return { obj: r, tower: null };
-    const tw = tower.width + 4, td = Math.ceil(tower.depth * 1.4) + 6;
-    let best = null;
-    for (let tx = 2; tx + tw <= BED - 2; tx += 2) for (let ty = 2; ty + td <= BED - 2; ty += 2) {
-      const t = [tx, ty, tx + tw, ty + td];
-      if (inExclude(t) || rectsHit(t, r, 3)) continue;
-      const d = Math.hypot(tx + tw / 2 - (r[0] + r[2]) / 2, ty + td / 2 - (r[1] + r[3]) / 2);
-      if (!best || d < best.d) best = { t, d };
-    }
-    if (best) return { obj: r, tower: [best.t[0] + 2, best.t[1] + 2, best.t[0] + 2 + tower.width, best.t[1] + 2 + tower.depth] };
-  }
-  return null;
-}
 
 // ---------------------------------------------------------------------------
 // Hauptfunktion
@@ -832,6 +858,31 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
     gpxStats = trackStats(track, sample);
   }
 
+  // Skilifte und Seilbahnen: gerade Linie mit Stationen (kleine Quadrate) an den Enden
+  let liftCS = G.empty2(), liftInfo = null;
+  const lifts = opts.lifts;
+  if (p.lifts && p.lifts.enabled && lifts && lifts.length) {
+    progress('Skilifte', 0.285);
+    const w = Math.max(0.8, p.lifts.width || 0.8), st = Math.max(1.8, 2.2 * w);
+    const lines = [], cont = [];
+    let n = 0;
+    for (const lf of lifts) {
+      if (!p.lifts.drag && lf.drag) continue;
+      const pts = simplifyLine(lf.pts.map(([lon, lat]) => proj.toMM(lat, lon)), Math.min(tol, 0.08));
+      if (pts.length < 2) continue;
+      const len = pts.reduce((a, q, i) => (i ? a + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0), 0);
+      if (len < 2 * st) continue; // kürzer als zwei Stationen: weglassen
+      lines.push({ pts, w });
+      for (const [x, y] of [pts[0], pts[pts.length - 1]]) cont.push([[x - st / 2, y - st / 2], [x + st / 2, y - st / 2], [x + st / 2, y + st / 2], [x - st / 2, y + st / 2]]);
+      n++;
+    }
+    if (n) {
+      liftCS = G.inter2(G.poly2(strokeContours(lines).concat(cont), 'NonZero'), G.offset2(innerCS, -0.6, 'Round', 32));
+      liftInfo = { count: n, total: lifts.length };
+    }
+    if (!n) warnings.push('Keine Skilifte im Ausschnitt, die groß genug zum Drucken sind');
+  }
+
   // Markierung (Herz, Stern, Punkt, Pin) – erhaben auf dem Gelände
   let markCS = G.empty2(), markInfo = null;
   if (p.mark && p.mark.enabled) {
@@ -882,6 +933,7 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
   const overlays = [];
   if (!markCS.isEmpty()) overlays.push({ key: 'mark', name: 'Markierung', slot: p.slots.mark, cs: markCS, h: MARK_H });
   if (!poiCS.isEmpty()) overlays.push({ key: 'poi', name: 'Gipfel und Orte', slot: p.slots.poi, cs: poiCS, h: RIB });
+  if (!liftCS.isEmpty()) overlays.push({ key: 'lift', name: 'Skilifte', slot: p.slots.lift, cs: liftCS, h: RIB });
   if (gpxOn && !carve && !trackCS.isEmpty()) overlays.push({ key: 'track', name: 'Strecke', slot: p.gpx.style === 'color' ? p.slots.track : p.slots.land, cs: trackCS, h: RIB });
   let taken = G.empty2();
   for (const O of overlays) { O.cs = G.diff2(O.cs, taken); taken = G.union2([taken, O.cs]); }
@@ -916,38 +968,68 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
     else O.mesh = G.track(A.subtract(TI));
   }
 
-  // Farben nach Höhe: waagerechte Grenzen in Prozent zwischen tiefstem und höchstem Punkt.
-  // Jede Schicht hat nur eine Geländefarbe – ein Farbwechsel je Grenze.
+  // Schnee und Fels: waagerechte Grenzen in Metern (automatisch nach Breitengrad oder eingestellt).
+  // Jede Schicht hat nur eine Geländefarbe – ein Farbwechsel je Grenze. Winzige Flecken über der Grenze
+  // (unter SPECK mm² Grundfläche) bleiben in der Farbe darunter – sie würden als Krümel drucken.
   const zoneParts = [];
   let zoneInfo = null;
-  if (p.zones && p.zones.enabled) {
-    progress('Höhenstufen', 0.62);
-    const ts = [p.zones.t1].concat(p.zones.levels >= 2 ? [p.zones.t2] : []).map((v) => Math.min(99, Math.max(1, +v || 20)) / 100);
-    const bounds = ts.map((t, i) => ({ t, slot: i === 0 ? p.slots.zone1 : p.slots.zone2, n: i + 1 })).sort((a, b) => a.t - b.t);
+  const snowOn = p.snow && p.snow.enabled, rockOn = p.rock && p.rock.enabled;
+  if (snowOn || rockOn) {
+    progress('Schnee und Fels', 0.62);
+    const landNode = (q) => inside[q] && label[q] !== 1;
+    let nLand = 0;
+    for (let q = 0; q < N; q++) if (landNode(q)) nLand++;
+    const shareAbove = (m) => { let n = 0; for (let q = 0; q < N; q++) if (landNode(q) && elev[q] >= m) n++; return nLand ? n / nLand : 0; };
+    const zOf = (m) => Math.max(base + LIFT, Math.round((base + LIFT + (m - lo) * k) * 5) / 5);
+    const bounds = [];
+    let snowNote = null;
+    if (rockOn) bounds.push({ key: 'rock', name: 'Fels', m: snowLines(p).rock, auto: !!p.rock.auto, slot: p.slots.rock });
+    if (snowOn) {
+      let m = snowLines(p).snow, peaks = false;
+      // Reicht nichts (nennenswert) bis zur Schneegrenze: wahlweise trotzdem die obersten Gipfel weiß
+      if (hi - lo > 1 && shareAbove(m) * nLand * c * c < 4 * SPECK) {
+        if (p.snow.peaks) {
+          // oberste 15 % der Höhe, aber höchstens ein Zehntel der Landfläche (flaches Land sonst halb weiß)
+          const el = [];
+          for (let q = 0; q < N; q++) if (landNode(q)) el.push(elev[q]);
+          el.sort((a, b) => a - b);
+          const q90 = el.length ? el[Math.min(el.length - 1, Math.floor(el.length * 0.9))] : hi;
+          m = Math.round(Math.max(hi - (Math.min(60, Math.max(3, p.snow.share || 15)) / 100) * (hi - lo), q90) / 10) * 10;
+          peaks = true;
+        }
+        else snowNote = `Kein Gelände über ${fmtInt(snowLines(p).snow)} m (höchster Punkt ${fmtInt(hi)} m) – keine weißen Gipfel. Für weiße Gipfel „Gipfel trotzdem weiß“ einschalten oder die Grenze niedriger stellen.`;
+      }
+      bounds.push({ key: 'snow', name: 'Schnee', m, auto: !!p.snow.auto && !peaks, peaks, slot: p.slots.snow });
+    }
+    if (snowNote) warnings.push(snowNote);
+    bounds.sort((a, b) => a.m - b.m);
     zoneInfo = [];
-    // Grenzen ab dem tiefsten Punkt; gleiche Farbe wie darunter = keine eigene Grenze
     const eff = [];
     let below = p.slots.land;
     for (const b of bounds) {
-      const z = Math.round((base + LIFT + b.t * (hi - lo) * k) * 5) / 5;
-      const m = Math.round(lo + b.t * (hi - lo));
-      zoneInfo.push({ pct: Math.round(b.t * 100), m, z, slot: b.slot });
-      if (z >= zTop - 0.2) { warnings.push(`Höhenstufe ab ${Math.round(b.t * 100)} % (${fmtInt(m)} m) liegt über dem höchsten Punkt – entfällt`); continue; }
+      const z = zOf(b.m);
+      const info = { key: b.key, m: Math.round(b.m), auto: b.auto, peaks: !!b.peaks, z, slot: b.slot, share: Math.round(shareAbove(b.m) * 1000) / 10, specks: 0 };
+      zoneInfo.push(info);
+      if (z >= zTop - 0.2) continue;
       if (b.slot === below || (eff.length && z <= eff[eff.length - 1].z)) continue;
-      eff.push({ ...b, z, m });
+      eff.push({ ...b, z, info });
       below = b.slot;
     }
-    for (let i = 0; i < eff.length; i++) {
+    // von oben nach unten abtrennen, damit jede Stufe nur bis zur nächsten reicht
+    for (let i = eff.length - 1; i >= 0; i--) {
       const b = eff[i];
       if (b.slot === p.slots.land) continue;
       const z1 = i + 1 < eff.length ? eff[i + 1].z : Math.ceil(zTop + 3);
-      const cut = G.slab(boxCS, b.z, z1);
+      let cut = G.slab(boxCS, b.z, z1);
+      const keep = keptAbove(Z, g, inside, label, b.z, SPECK);
+      b.info.specks = keep.specks;
+      if (keep.cs === null) { b.info.share = 0; continue; }
+      if (keep.cs !== true) cut = G.track(cut.intersect(prism(keep.cs)));
       const part = G.track(landM.intersect(cut));
       landM = G.track(landM.subtract(cut));
-      if (!part.isEmpty()) zoneParts.push({ key: 'zone' + b.n, name: `Höhenstufe ab ${fmtInt(b.m)} m`, slot: b.slot, mesh: part });
+      if (!part.isEmpty()) zoneParts.push({ key: b.key, name: `${b.name} ab ${fmtInt(b.m)} m`, slot: b.slot, mesh: part });
     }
   }
-
 
   // Rahmen, Schrift, Schlüssellöcher, Standfüße
   progress('Rahmen und Schrift', 0.7);
@@ -979,8 +1061,9 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
     }
     if (feetOn) {
       // Nut nur so tief, dass die vordere Wand im Rahmen bleibt (das Gelände kann höher sein)
-      const front = Math.min(FOOT.depth, fw - 0.8);
-      const fp = footProfile({ slotW: Math.round((Zf + 0.3) * 100) / 100, tilt: 12, front });
+      // wie Stadtkarte 2.9.3: Nut = Rahmendicke + 0,6 mm, vordere Wand 1 mm unter der Rahmeninnenkante
+      const front = Math.min(FOOT.depth, Math.round((fw - FOOT.gap) * 100) / 100);
+      const fp = footProfile({ slotW: Math.round((Zf + FOOT.play) * 100) / 100, tilt: 12, front });
       const fm = G.slab(fp.prof, 0, footW);
       feet = { mesh: fm, arrays: G.meshArrays(fm), front, slotW: Zf + 0.3, width: footW };
     }
@@ -1000,7 +1083,7 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
       ...demCredits.filter(Boolean).map((c) => 'Höhen: ' + c),
       ...(demCredits.includes(null) ? TERRAIN_BACK : []),
       water.source && (seaNote || lakes.length || !riverCS.isEmpty()) ? SOURCE_BACK[water.source] : '',
-      poiInfo && poiInfo.source === 'osm' && water.source !== 'osm' ? 'Gipfel und Orte © OpenStreetMap-Mitwirkende (ODbL)' : '',
+      (poiInfo && poiInfo.source === 'osm') || liftInfo ? (water.source !== 'osm' ? `${[poiInfo && poiInfo.source === 'osm' && 'Gipfel und Orte', liftInfo && 'Skilifte'].filter(Boolean).join(', ')} © OpenStreetMap-Mitwirkende (ODbL)` : '') : '',
       p.back.custom || '',
     ];
     const region = G.offset2(innerCS, -4, 'Round', 32);
@@ -1054,22 +1137,33 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
   const colors = p.filaments.map((f) => f.color);
   const flush = flushMatrix(colors);
   const sw = swapEstimate(layers, flush, colors.length);
-  const multi = finalParts.length > 1 && sw.swaps > 0;
-  const tower = multi ? towerEstimate(sw.perLayer) : null;
+  // Turm wie Bambu Studio (Stadtkarte 2.9.1): Größe aus Spülvolumen, Zahl der Filamente und Höhe; erst mit
+  // Rippen, passt er nicht, schmal ohne Rippen; nur dort, wo Bambu ihn lässt (15 mm vom Plattenrand)
+  const multi = sw.maxColorsInLayer > 1;
+  const tOpts = { prime: primeVolume(p.filaments), nUsed: new Set(finalParts.map((q) => q.slot)).size, height: zMax, maxColors: sw.maxColorsInLayer };
+  const towerRib = multi ? towerEstimate(sw.perLayer, tOpts) : null;
+  const towerNarrow = multi ? towerEstimate(sw.perLayer, { ...tOpts, narrow: TOWER.narrow }) : null;
   if (sw.swaps > 40) {
     const own = (key) => overlays.some((O) => O.key === key && O.mesh);
-    const why = [p.water.rivers === 'color' && !riverCS.isEmpty() && colorWater && 'Flüsse', own('track') && 'die Strecke', own('poi') && 'Gipfel und Orte'].filter(Boolean);
-    const tips = { 'Flüsse': 'Flüsse „nur eingetieft“', 'die Strecke': 'Strecke eingetieft oder in Landfarbe', 'Gipfel und Orte': 'Gipfel und Orte in Landfarbe' };
+    const why = [p.water.rivers === 'color' && !riverCS.isEmpty() && colorWater && 'Flüsse', own('track') && 'die Strecke', own('poi') && 'Gipfel und Orte', own('lift') && 'Skilifte'].filter(Boolean);
+    const tips = { 'Flüsse': 'Flüsse „nur eingetieft“', 'die Strecke': 'Strecke eingetieft oder in Landfarbe', 'Gipfel und Orte': 'Gipfel und Orte in Landfarbe', 'Skilifte': 'Skilifte in Landfarbe' };
     warnings.push(`${sw.swaps} Farbwechsel (je ca. 80 s und etwas Spülmaterial)${why.length ? ` – ${why.join(', ')} liegen auf vielen Höhen. Weniger Wechsel: ${why.map((w) => tips[w]).join(', ')}` : ''}.`);
   }
   const bw = dims.outerW, bh = dims.outerH;
-  let pos = placeOne(bw, bh, tower);
-  let primeTower = multi;
-  if (!pos && tower) {
-    warnings.push(`Kein Platz für den Reinigungsturm (${tower.width} × ${tower.depth} mm) neben dem Modell – kleiner wählen oder einfarbig drucken. Der Turm ist in der Projektdatei ausgeschaltet.`);
-    primeTower = false;
-    pos = placeOne(bw, bh, null);
+  const shp = p.shape === 'circle' || p.shape === 'hex' ? p.shape : 'rect';
+  let tower = null, pos = null, primeTower = multi;
+  if (multi) {
+    for (const t of [towerRib, towerNarrow]) {
+      pos = placeOne(bw, bh, t, shp);
+      if (pos) { tower = t; break; }
+    }
+    if (!tower) {
+      warnings.push(`Kein Platz für den Reinigungsturm – mit Rand braucht er ${fmtInt(towerRib.footW)} × ${fmtInt(towerRib.footD)} mm, schmal ohne Rippen ${fmtInt(towerNarrow.footW)} × ${fmtInt(towerNarrow.footD)} mm, und Bambu Studio lässt ihn mindestens ${TOWER.margin} mm vom Plattenrand. Karte kleiner wählen oder weniger Farben je Schicht. Der Turm ist in der Projektdatei ausgeschaltet.`);
+      tower = towerRib;
+      primeTower = false;
+    }
   }
+  if (!pos) pos = placeOne(bw, bh, null, shp);
   if (!pos) {
     warnings.push(`Das Modell (${bw.toFixed(0)} × ${bh.toFixed(0)} mm) passt nicht auf die Platte des P1S (256 × 256 mm, gesperrte Ecke vorne links) – höchstens etwa 236 mm.`);
     pos = { obj: [(BED - bw) / 2, (BED - bh) / 2, (BED + bw) / 2, (BED + bh) / 2], tower: null };
@@ -1082,12 +1176,14 @@ export function buildModel(pIn, dem, water, progress = () => {}, track = null, o
     demSource: dem ? dem.source || 'terrain-tiles' : null, demLabel: dem ? dem.label || '' : '', demCredits: dem ? (dem.credits || [null]) : [],
     lakes: lakes.length, flatLakes: lakeInfo.filter((x) => x && x.flat).length, sea: !seaCS.isEmpty(), rivers: !riverCS.isEmpty(),
     waterArea: waterCS.isEmpty() ? 0 : waterCS.area(), seconds: (Date.now() - t0) / 1000,
-    zones: zoneInfo, land: { total: comps.length, dropped: drop.size }, mark: markInfo, poi: poiInfo, gpx: gpxStats, gpxStyle: gpxOn ? p.gpx.style : null, keyholes: keyholes.length, frameZ: p.frame.enabled ? Zf : 0,
+    zones: zoneInfo, lifts: liftInfo, land: { total: comps.length, dropped: drop.size }, mark: markInfo, poi: poiInfo, gpx: gpxStats, gpxStyle: gpxOn ? p.gpx.style : null, keyholes: keyholes.length, frameZ: p.frame.enabled ? Zf : 0,
     feet: feet ? { front: feet.front, slotW: feet.slotW } : null,
   };
   return {
     params: p, plan: { bbox: plan.bbox, ratio: plan.ratio }, meta, warnings,
-    parts: finalParts, volume: vol, layers: nL, swaps: sw, flush, primeTower, tower, towerPos: pos.tower, feet,
+    parts: finalParts, volume: vol, layers: nL, swaps: sw, flush, primeTower, tower,
+    towerPos: pos.tower && tower ? [pos.tower[0], pos.tower[1], pos.tower[0] + tower.ribW, pos.tower[1] + tower.ribD] : null,
+    towerGap: pos.tower ? Math.round(pos.gap * 10) / 10 : null, feet,
     place: { x: (pos.obj[0] + pos.obj[2]) / 2, y: (pos.obj[1] + pos.obj[3]) / 2 },
   };
 }

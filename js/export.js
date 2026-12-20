@@ -1,7 +1,7 @@
 // export.js – Prüfbericht, STL-Dateien und Bambu-Studio-Projekt aus dem Bauergebnis.
 import { zipSync, strToU8 } from './vendor.js';
 import * as G from './lib/geo.js';
-import { meshCheck, fixDegenerates, DENSITY, SWAP_SECONDS, START_SECONDS } from './lib/checks.js';
+import { meshCheck, fixDegenerates, DENSITY, SWAP_SECONDS, START_SECONDS, TOWER } from './lib/checks.js';
 import { writeSTL } from './lib/stl.js';
 import { writeProject } from './lib/b3mf.js';
 import { fmtInt } from './proj.js';
@@ -105,7 +105,8 @@ export function makeProjectFile(res, thumbs = null) {
     title, plates, thumbs: thumbs ? [thumbs] : null,
     description: `${title} – Maßstab 1:${fmtInt(res.meta.ratio)}, Überhöhung ${Math.round(res.meta.exaggeration)}-fach. ${credits(res).join(' · ')}`,
     filaments: used.map((s) => { const f = p.filaments[s - 1]; return { color: f.color, label: f.label, kind: f.kind || 'PLA' }; }),
-    process: { enable_prime_tower: res.primeTower ? '1' : '0' },
+    // schmaler Turm ohne Rippen (wie Stadtkarte 2.9.1): Rippenwand aus und Breite gelten fürs ganze Projekt
+    process: { enable_prime_tower: res.primeTower ? '1' : '0', ...(res.primeTower && res.tower && res.tower.narrow ? { prime_tower_rib_wall: '0', prime_tower_width: String(TOWER.narrow) } : {}) },
   });
 }
 

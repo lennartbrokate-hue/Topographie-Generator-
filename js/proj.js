@@ -5,7 +5,7 @@
 // von Europa weichen Maßstab und Winkel am Rand nur wenige Prozent ab (Web-Mercator: über 50 %).
 // Modellkoordinaten in mm, (0, 0) = Kartenmitte, y zeigt nach Norden.
 
-export const VERSION = '3.0';
+export const VERSION = '4.0';
 export const R_EARTH = 6371008.8;
 const D2R = Math.PI / 180;
 const SQ3 = Math.sqrt(3);
@@ -127,19 +127,24 @@ export const DEFAULTS = {
   frame: { enabled: true, width: 12, height: 4.0 },
   text: { top: 'HARZ', bottom: '', font: 'fira-xb', cap: 0 },
   back: { enabled: true, custom: '' },
-  zones: { enabled: false, levels: 1, t1: 20, t2: 60 },
+  // Schnee (weiße Gipfel) und Felsband: Grenze in Metern, automatisch nach Breitengrad oder eingestellt
+  snow: { enabled: true, auto: true, m: 2900, peaks: false, share: 15 },
+  rock: { enabled: false, auto: true, m: 2000 },
+  lifts: { enabled: false, drag: true, width: 0.8 },
   land: { drop: [], keepOnly: null, keep: [] },
   mark: { enabled: false, shape: 'heart', size: 10, lat: null, lon: null },
   poi: { peaks: false, peakNames: true, peakCount: 5, places: false, placeNames: true, placeCount: 6 },
   detail: 'auto',
   gpx: { enabled: false, style: 'color', width: 1.2, markers: true, name: '', date: '', backStats: { dist: true, elev: true, time: true, date: true } },
   mount: { keyholes: false, feet: false },
+  // Standardpalette (Wissensspeicher Dokument 08): Bambu PLA Matte
   filaments: [
-    { color: '#FFFFFF', label: 'Weiß', kind: 'PLA' },
-    { color: '#0086D6', label: 'Cyan', kind: 'PLA' },
-    { color: '#8E9089', label: 'Grau', kind: 'PLA' },
+    { color: '#61C680', label: 'Grass Green', kind: 'PLA-Matte' },
+    { color: '#0078BF', label: 'Marine Blue', kind: 'PLA-Matte' },
+    { color: '#FFFFFF', label: 'Ivory White', kind: 'PLA-Matte' },
   ],
-  slots: { land: 1, water: 2, frame: 1, text: 2, zone1: 3, zone2: 3, track: 2, mark: 2, poi: 2 },
+  // Strecke, Markierung, Gipfel und Orte, Skilifte: zunächst Landfarbe – beim Einschalten kommt eine eigene Farbe dazu
+  slots: { land: 1, water: 2, frame: 1, text: 3, snow: 3, rock: 3, track: 1, mark: 1, poi: 1, lift: 1 },
 };
 
 function deepMerge(base, over) {
@@ -160,6 +165,42 @@ export function withDefaults(p) {
 
 /** Detailgrad: Punkte über die Breite. „auto“ wählt die Oberfläche je nach Gerät (Handy weniger). */
 export const DETAIL_POINTS = { high: 520, mid: 400, low: 300 };
+
+/**
+ * Klimatische Schneegrenze (m) nach Breitengrad, auf 100 m gerundet: Alpen (46°) etwa 2.900 m (Gletscher-
+ * Gleichgewichtslinie knapp unter 3.000 m), nach Norden 85 m je Grad tiefer (Südnorwegen etwa 1.600 m,
+ * Nordnorwegen etwa 900 m), nach Süden 60 m je Grad höher; 400–5.000 m.
+ */
+export function autoSnowLine(lat) {
+  const a = Math.abs(lat);
+  const h = a >= 46 ? 2900 - 85 * (a - 46) : 2900 + 60 * (46 - a);
+  return Math.round(Math.min(5000, Math.max(400, h)) / 100) * 100;
+}
+
+/** Baumgrenze (m) als Beginn des Felsbands: Alpen etwa 2.000 m, im Norden näher an der Schneegrenze
+ * (Südnorwegen etwa 1.100 m, Nordnorwegen etwa 600 m). */
+export function autoTreeLine(lat) {
+  const a = Math.abs(lat);
+  const gap = a >= 46 ? Math.max(300, 900 - 25 * (a - 46)) : 900;
+  return Math.round(Math.max(100, autoSnowLine(lat) - gap) / 100) * 100;
+}
+
+/** „Gipfel trotzdem weiß“: oberste share % der Höhe, aber höchstens ein Zehntel der Landfläche (elev: Landhöhen). */
+export function peakSnowLine(elev, share = 15) {
+  if (!elev.length) return 0;
+  const el = elev.slice().sort((a, b) => a - b), lo = el[0], hi = el[el.length - 1];
+  const q90 = el[Math.min(el.length - 1, Math.floor(el.length * 0.9))];
+  return Math.round(Math.max(hi - (share / 100) * (hi - lo), q90) / 10) * 10;
+}
+
+/** Grenzen in Metern für die Einstellungen p: { snow, rock } (automatisch nach der Kartenmitte oder eingestellt). */
+export function snowLines(p) {
+  const lat = p.center ? p.center.lat : 47;
+  return {
+    snow: p.snow && !p.snow.auto && Number.isFinite(+p.snow.m) ? +p.snow.m : autoSnowLine(lat),
+    rock: p.rock && !p.rock.auto && Number.isFinite(+p.rock.m) ? +p.rock.m : autoTreeLine(lat),
+  };
+}
 
 /** Rasterweite des Geländes im Modell (mm): standardmäßig etwa 520 Punkte über die Breite. */
 export function cellSize(innerW, points = 520) {

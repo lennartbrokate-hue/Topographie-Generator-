@@ -58,6 +58,10 @@ Küsten (Land), Seen und Flüsse aus https://www.naturalearthdata.com, Version 5
 - **Natural Earth (gemeinfrei)** darüber: `ne_10m_geography_regions_elevation_points` (Berge mit deutschem Namen und Höhe) und `ne_50m_populated_places` (Orte mit deutschem Namen und Einwohnerzahl), Version 5.1.2 über jsDelivr.
 - Namen sind Fakten, keine geschützten Werke; trotzdem nur die Namen und Lagen übernehmen, keine fremden Kartenbilder.
 
+## Skilifte und Seilbahnen (seit Version 4.0)
+
+OpenStreetMap (ODbL) über Overpass: `aerialway` = cable_car, gondola, mixed_lift, chair_lift, drag_lift, t-bar, j-bar, platter, rope_tow – bis 60 km Kartenbreite. Gleicher Vermerk wie bei den Gewässern; stammen die Gewässer aus Natural Earth, steht „Skilifte © OpenStreetMap-Mitwirkende (ODbL)“ zusätzlich auf der Rückseite und in der Quellenangabe. Namen von Skigebieten und Bahnen nur beschreibend verwenden (Marken, Dokument 04).
+
 ## Suche und Hintergrundkarte
 
 - Ortssuche: Nominatim (OpenStreetMap), ersatzweise Photon (komoot). Nur Suche, keine Daten im Modell.

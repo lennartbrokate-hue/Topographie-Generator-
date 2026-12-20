@@ -30,7 +30,7 @@ self.onmessage = async (ev) => {
   try {
     await init();
     if (msg.type === 'build') {
-      result = buildModel(msg.params, msg.dem, msg.water, (step, frac) => post({ type: 'progress', step, frac }), msg.track || null, { pois: msg.pois || null });
+      result = buildModel(msg.params, msg.dem, msg.water, (step, frac) => post({ type: 'progress', step, frac }), msg.track || null, { pois: msg.pois || null, lifts: msg.lifts || null });
       post({ type: 'progress', step: 'Prüfen', frac: 0.95 });
       report = makeReport(result);
       const meshes = [], transfer = [];
