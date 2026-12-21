@@ -5,6 +5,7 @@ Wünsche und offene Punkte. Neue Wünsche aus dem Chat hier und im Wissensspeich
 ## Wünsche für Version 5
 
 - **Rahmen als separates Teil drucken** (Lennart, 20.12.2026) – für mehr Freiheit bei den Farben: Rahmen in jeder Farbe ohne die etwa 20 zusätzlichen Farbwechsel, Karte und Rahmen auch in unterschiedlichem Material oder Finish. Vorlage: „Bilderrahmen“ der Stadtkarte im Generator 3D-Shop (Kartenplatte von vorn eingedrückt, Klemmrippen, eigene Rahmenfarbe; dort noch nicht probegedruckt, Spiel je Seite ab 0,3 mm). Vorher klären: wie die Karte hält (von vorn eingedrückt, von hinten eingelegt, geklebt), ob einteilig als Wahl bleibt, wohin Schrift, Schlüssellöcher und Standfüße kommen, Rahmen mit der Sichtseite nach unten drucken (PEI-Struktur).
+- **Wanderwege (GPX-Strecken) separat drucken** (Lennart, 21.12.2026) und in eine Lücke (Rinne) im Topografie-Druck einlegen – Strecke in jeder Farbe und jedem Material, ohne Farbwechsel in der Karte. Knackpunkt: Die Strecke folgt dem Gelände. Idee: Einlage als schmale Leiste mit ebener Unterseite (flach auf der Druckplatte) und Oberseite, die dem Gelände folgt (bündig oder leicht erhaben); Rinne entsprechend tief, Spiel 0,2–0,3 mm je Seite wie bei den Standfüßen; lange Touren mit viel Höhenunterschied in Abschnitte teilen. Vorher klären: Breite (mind. etwa 1,6–2 mm), klemmen oder kleben, bündig oder erhaben, Start und Ziel als Steckteile; Passprobe drucken.
 
 ## Version 4 – Umfang (entschieden am 20.12.2026, Lennart) – umgesetzt in 4.0 am 20.12.2026
 
